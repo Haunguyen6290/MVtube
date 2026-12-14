@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -109,6 +110,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.mvtube.car.BuildConfig
 import com.mvtube.car.data.model.CarCategory
 import com.mvtube.car.data.model.QualityOption
 import com.mvtube.car.data.model.VideoItem
@@ -182,12 +184,14 @@ fun CarAppScreen(
                 activeTab = uiState.activeTab,
                 hasActivePlayback = playerState.currentVideo != null,
                 isListening = voiceState.isListening,
+                isCheckingUpdate = updateState.isChecking,
                 onSelectTab = { tab ->
                     if (isFullscreen) onSetFullscreen(false)
                     viewModel.selectTab(tab)
                 },
                 onVoiceClick = onVoiceClick,
-                onHideToBackground = onHideToBackground
+                onHideToBackground = onHideToBackground,
+                onCheckUpdate = { viewModel.checkAppUpdate(manual = true) }
             )
 
             // Main Content + Persistent Mini Player
@@ -347,6 +351,33 @@ fun CarAppScreen(
                     }
                 }
             )
+        } else if (!updateState.manualMessage.isNullOrBlank()) {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissUpdateDialog,
+                containerColor = CarSurface,
+                title = {
+                    Text(
+                        text = "Cập nhật MVtube",
+                        color = CarTextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Text(
+                        text = updateState.manualMessage!!,
+                        color = CarTextSecondary,
+                        fontSize = 15.sp
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = viewModel::dismissUpdateDialog,
+                        colors = ButtonDefaults.buttonColors(containerColor = CarAccentRed)
+                    ) {
+                        Text("Đóng")
+                    }
+                }
+            )
         }
     }
 }
@@ -356,9 +387,11 @@ private fun CarNavigationRail(
     activeTab: CarTab,
     hasActivePlayback: Boolean,
     isListening: Boolean,
+    isCheckingUpdate: Boolean,
     onSelectTab: (CarTab) -> Unit,
     onVoiceClick: () -> Unit,
-    onHideToBackground: () -> Unit
+    onHideToBackground: () -> Unit,
+    onCheckUpdate: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -456,6 +489,14 @@ private fun CarNavigationRail(
                 label = "Ẩn nền",
                 selected = false,
                 onClick = onHideToBackground
+            )
+
+            // Manual Update Check button (shows current version)
+            RailNavItem(
+                icon = Icons.Default.SystemUpdate,
+                label = if (isCheckingUpdate) "..." else "v${BuildConfig.VERSION_NAME}",
+                selected = false,
+                onClick = onCheckUpdate
             )
         }
     }

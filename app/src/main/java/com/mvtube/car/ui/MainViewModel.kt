@@ -28,6 +28,8 @@ enum class CarTab {
 
 data class UpdateUiState(
     val availableUpdate: UpdateInfo? = null,
+    val isChecking: Boolean = false,
+    val manualMessage: String? = null,
     val isDownloading: Boolean = false,
     val downloadProgress: Int = 0,
     val downloadedApk: File? = null,
@@ -72,17 +74,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .map { list -> list.map { it.id }.toSet() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
+    private var lastUpdateCheckMillis: Long = 0L
+
     init {
         playerController.ensureServiceConnected()
         loadCategory(CarCategory.TRENDING)
-        checkAppUpdate()
+        checkAppUpdate(manual = false)
     }
 
-    fun checkAppUpdate() {
+    fun checkAppUpdateIfStale() {
+        val now = System.currentTimeMillis()
+        if (now - lastUpdateCheckMillis >= 30 * 60 * 1000L) {
+            checkAppUpdate(manual = false)
+        }
+    }
+
+    fun checkAppUpdate(manual: Boolean = false) {
+        if (_updateState.value.isChecking || _updateState.value.isDownloading) return
+        lastUpdateCheckMillis = System.currentTimeMillis()
+        if (manual) {
+            _updateState.update { it.copy(isChecking = true, manualMessage = null, error = null) }
+        }
         viewModelScope.launch {
             val info = AppUpdater.checkForUpdate()
             if (info != null) {
-                _updateState.update { it.copy(availableUpdate = info, error = null) }
+                _updateState.update {
+                    it.copy(
+                        isChecking = false,
+                        availableUpdate = info,
+                        manualMessage = null,
+                        error = null
+                    )
+                }
+            } else {
+                _updateState.update {
+                    it.copy(
+                        isChecking = false,
+                        manualMessage = if (manual) "Bạn đang dùng bản mới nhất (v${com.mvtube.car.BuildConfig.VERSION_NAME})" else null
+                    )
+                }
             }
         }
     }
