@@ -13,17 +13,17 @@ val localProps = Properties().apply {
         f.inputStream().use { load(it) }
     }
 }
-val supabaseKey: String = localProps.getProperty("supabase.key")
-    ?: System.getenv("SUPABASE_KEY")
+val supabaseKey: String = localProps.getProperty("supabase.key")?.takeIf { it.isNotBlank() }
+    ?: System.getenv("SUPABASE_KEY")?.takeIf { it.isNotBlank() }
     ?: ""
-val keystorePassword: String = localProps.getProperty("keystore.password")
-    ?: System.getenv("KEYSTORE_PASSWORD")
+val keystorePassword: String = localProps.getProperty("keystore.password")?.takeIf { it.isNotBlank() }
+    ?: System.getenv("KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
     ?: "mvtube2026"
-val keystoreAlias: String = localProps.getProperty("keystore.alias")
-    ?: System.getenv("KEY_ALIAS")
+val keystoreAlias: String = localProps.getProperty("keystore.alias")?.takeIf { it.isNotBlank() }
+    ?: System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() }
     ?: "mvtube"
-val keystoreKeyPassword: String = localProps.getProperty("keystore.keyPassword")
-    ?: System.getenv("KEY_PASSWORD")
+val keystoreKeyPassword: String = localProps.getProperty("keystore.keyPassword")?.takeIf { it.isNotBlank() }
+    ?: System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() }
     ?: "mvtube2026"
 
 android {
