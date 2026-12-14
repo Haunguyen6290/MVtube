@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MVtube</string>
+    <string name="shortcut_voice_short">Giọng nói</string>
+    <string name="shortcut_voice_long">Ra lệnh giọng nói MVtube</string>
+</resources>

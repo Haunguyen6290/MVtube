@@ -1,0 +1,66 @@
+name: Build & Release MVtube APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Số phiên bản mới (ví dụ: 1.2.1)'
+        required: true
+        default: '1.2.0'
+      notes:
+        description: 'Ghi chú cập nhật (tùy chọn)'
+        required: false
+        default: 'Cập nhật phiên bản mới cho MVtube.'
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Resolve version tag
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW="${{ github.event.inputs.version }}"
+            TAG="v${RAW#v}"
+            NOTES="${{ github.event.inputs.notes }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            NOTES="Phát hành MVtube ${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "notes=${NOTES}" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests & build APK
+        run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
+
+      - name: Prepare APK file
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk "MVtube-car-${{ steps.ver.outputs.tag }}.apk"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: "MVtube ${{ steps.ver.outputs.tag }}"
+          body: ${{ steps.ver.outputs.notes }}
+          files: "MVtube-car-${{ steps.ver.outputs.tag }}.apk"

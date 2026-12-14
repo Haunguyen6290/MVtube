@@ -1,0 +1,423 @@
+package com.mvtube.car.player
+
+import android.content.ComponentName
+import android.content.Context
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import com.mvtube.car.data.extractor.OkHttpDownloader
+import com.mvtube.car.data.extractor.YouTubeRepository
+import com.mvtube.car.data.local.HistoryEntity
+import com.mvtube.car.data.local.MVtubeDao
+import com.mvtube.car.data.model.QualityOption
+import com.mvtube.car.data.model.StreamDetails
+import com.mvtube.car.data.model.VideoItem
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class PlayerUiState(
+    val currentVideo: VideoItem? = null,
+    val streamDetails: StreamDetails? = null,
+    val selectedQuality: QualityOption? = null,
+    val audioOnlyMode: Boolean = false,
+    val isLoadingStream: Boolean = false,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val upNextQueue: List<VideoItem> = emptyList(),
+    val errorMessage: String? = null
+)
+
+@OptIn(UnstableApi::class)
+class PlayerController(
+    private val context: Context,
+    private val repository: YouTubeRepository,
+    private val dao: MVtubeDao
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val _uiState = MutableStateFlow(PlayerUiState())
+    val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
+
+    private val _exoPlayerFlow = MutableStateFlow<ExoPlayer?>(null)
+    val exoPlayerFlow: StateFlow<ExoPlayer?> = _exoPlayerFlow.asStateFlow()
+
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var mediaController: MediaController? = null
+    private var servicePlayer: ExoPlayer? = null
+    private var pendingPlayback: (() -> Unit)? = null
+
+    private var loadJob: Job? = null
+    private var progressJob: Job? = null
+
+    private val playedHistoryStack = ArrayDeque<VideoItem>()
+    private var preferredHeight = 720
+
+    private val dataSourceFactory by lazy {
+        OkHttpDataSource.Factory(OkHttpDownloader.sharedOkHttpClient)
+            .setUserAgent(OkHttpDownloader.USER_AGENT)
+    }
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _uiState.update { it.copy(isPlaying = isPlaying) }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            _uiState.update {
+                it.copy(
+                    isBuffering = playbackState == Player.STATE_BUFFERING,
+                    durationMs = servicePlayer?.duration?.coerceAtLeast(0L) ?: it.durationMs
+                )
+            }
+            if (playbackState == Player.STATE_ENDED) {
+                playNext()
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            _uiState.update {
+                it.copy(
+                    isBuffering = false,
+                    errorMessage = "Lỗi phát mạng: ${error.localizedMessage ?: "Thử lại sau"}"
+                )
+            }
+        }
+    }
+
+    fun ensureServiceConnected() {
+        if (controllerFuture != null) return
+        val sessionToken = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        val future = MediaController.Builder(context, sessionToken).buildAsync()
+        controllerFuture = future
+        future.addListener(
+            {
+                runCatching {
+                    mediaController = future.get()
+                }
+            },
+            ContextCompat.getMainExecutor(context)
+        )
+    }
+
+    internal fun attachServicePlayer(player: ExoPlayer) {
+        servicePlayer?.removeListener(playerListener)
+        servicePlayer = player
+        player.addListener(playerListener)
+        _exoPlayerFlow.value = player
+        startProgressTicker()
+        pendingPlayback?.invoke()
+        pendingPlayback = null
+    }
+
+    internal fun detachServicePlayer() {
+        progressJob?.cancel()
+        servicePlayer?.removeListener(playerListener)
+        servicePlayer = null
+        _exoPlayerFlow.value = null
+    }
+
+    fun playVideo(video: VideoItem, addToBackStack: Boolean = true) {
+        ensureServiceConnected()
+
+        val previous = _uiState.value.currentVideo
+        if (addToBackStack && previous != null && previous.id != video.id) {
+            playedHistoryStack.addLast(previous)
+            if (playedHistoryStack.size > 30) {
+                playedHistoryStack.removeFirst()
+            }
+        }
+
+        loadJob?.cancel()
+        _uiState.update {
+            it.copy(
+                currentVideo = video,
+                isLoadingStream = true,
+                errorMessage = null,
+                positionMs = 0L,
+                durationMs = video.durationSeconds.coerceAtLeast(0L) * 1000L
+            )
+        }
+
+        loadJob = scope.launch {
+            val result = repository.getStreamDetails(video.url)
+            result.onSuccess { details ->
+                val chosenQuality = details.bestQualityFor(preferredHeight)
+                _uiState.update {
+                    it.copy(
+                        currentVideo = details.video,
+                        streamDetails = details,
+                        selectedQuality = chosenQuality,
+                        isLoadingStream = false,
+                        upNextQueue = details.relatedVideos,
+                        errorMessage = null
+                    )
+                }
+
+                saveToHistory(details.video)
+                startStreamPlayback(
+                    details = details,
+                    quality = chosenQuality,
+                    audioOnly = _uiState.value.audioOnlyMode,
+                    seekPositionMs = 0L
+                )
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingStream = false,
+                        errorMessage = "Không tải được video: ${err.localizedMessage ?: "Kiểm tra kết nối mạng"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun playByUrl(url: String) {
+        val placeholder = VideoItem(
+            id = YouTubeRepository.extractVideoId(url),
+            url = url,
+            title = "Đang tải video...",
+            uploaderName = "YouTube",
+            thumbnailUrl = "",
+            durationSeconds = 0L
+        )
+        playVideo(placeholder)
+    }
+
+    fun togglePlayPause() {
+        val player = servicePlayer ?: return
+        if (player.isPlaying) {
+            player.pause()
+        } else {
+            player.play()
+        }
+    }
+
+    fun pause() {
+        servicePlayer?.pause()
+    }
+
+    fun resume() {
+        servicePlayer?.play()
+    }
+
+    fun seekTo(positionMs: Long) {
+        val player = servicePlayer ?: return
+        val clamped = positionMs.coerceIn(0L, player.duration.coerceAtLeast(0L))
+        player.seekTo(clamped)
+        _uiState.update { it.copy(positionMs = clamped) }
+    }
+
+    fun seekRelative(deltaMs: Long) {
+        val player = servicePlayer ?: return
+        seekTo(player.currentPosition + deltaMs)
+    }
+
+    fun playNext() {
+        val next = _uiState.value.upNextQueue.firstOrNull() ?: return
+        playVideo(next, addToBackStack = true)
+    }
+
+    fun playPrevious() {
+        val player = servicePlayer
+        if (player != null && player.currentPosition > 5_000L) {
+            player.seekTo(0L)
+            return
+        }
+        val prev = if (playedHistoryStack.isNotEmpty()) playedHistoryStack.removeLast() else null
+        if (prev != null) {
+            playVideo(prev, addToBackStack = false)
+        } else {
+            player?.seekTo(0L)
+        }
+    }
+
+    fun toggleAudioOnlyMode(forceValue: Boolean? = null) {
+        val newMode = forceValue ?: !_uiState.value.audioOnlyMode
+        if (newMode == _uiState.value.audioOnlyMode) return
+        _uiState.update { it.copy(audioOnlyMode = newMode) }
+
+        val details = _uiState.value.streamDetails ?: return
+        val currentPos = servicePlayer?.currentPosition ?: 0L
+        startStreamPlayback(
+            details = details,
+            quality = _uiState.value.selectedQuality,
+            audioOnly = newMode,
+            seekPositionMs = currentPos
+        )
+    }
+
+    fun selectQuality(option: QualityOption) {
+        preferredHeight = option.height
+        _uiState.update { it.copy(selectedQuality = option, audioOnlyMode = false) }
+        val details = _uiState.value.streamDetails ?: return
+        val currentPos = servicePlayer?.currentPosition ?: 0L
+        startStreamPlayback(
+            details = details,
+            quality = option,
+            audioOnly = false,
+            seekPositionMs = currentPos
+        )
+    }
+
+    private fun startStreamPlayback(
+        details: StreamDetails,
+        quality: QualityOption?,
+        audioOnly: Boolean,
+        seekPositionMs: Long
+    ) {
+        val action = {
+            val player = servicePlayer
+            if (player != null) {
+                val metadata = MediaMetadata.Builder()
+                    .setTitle(details.video.title)
+                    .setArtist(details.video.uploaderName)
+                    .setArtworkUri(
+                        details.video.thumbnailUrl.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+                    )
+                    .build()
+
+                val source = buildMediaSource(details, quality, audioOnly, metadata)
+                if (source != null) {
+                    player.setMediaSource(source, seekPositionMs)
+                    player.prepare()
+                    player.playWhenReady = true
+                } else {
+                    _uiState.update {
+                        it.copy(errorMessage = "Không tìm thấy luồng phát phù hợp cho video này.")
+                    }
+                }
+            }
+        }
+
+        if (servicePlayer != null) {
+            action()
+        } else {
+            pendingPlayback = action
+            ensureServiceConnected()
+        }
+    }
+
+    private fun buildMediaSource(
+        details: StreamDetails,
+        quality: QualityOption?,
+        audioOnly: Boolean,
+        metadata: MediaMetadata
+    ): MediaSource? {
+        if (details.video.isLive && !details.hlsUrl.isNullOrBlank()) {
+            val item = MediaItem.Builder()
+                .setUri(details.hlsUrl)
+                .setMediaMetadata(metadata)
+                .build()
+            return HlsMediaSource.Factory(dataSourceFactory).createMediaSource(item)
+        }
+
+        if (audioOnly && !details.audioOnlyUrl.isNullOrBlank()) {
+            val audioItem = MediaItem.Builder()
+                .setUri(details.audioOnlyUrl)
+                .setMediaMetadata(metadata)
+                .build()
+            return ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(audioItem)
+        }
+
+        if (quality != null) {
+            val videoItem = MediaItem.Builder()
+                .setUri(quality.videoUrl)
+                .setMediaMetadata(metadata)
+                .build()
+            val videoSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+                .createMediaSource(videoItem)
+
+            return if (quality.isVideoOnly && !details.audioOnlyUrl.isNullOrBlank()) {
+                val audioItem = MediaItem.Builder()
+                    .setUri(details.audioOnlyUrl)
+                    .setMediaMetadata(metadata)
+                    .build()
+                val audioSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+                    .createMediaSource(audioItem)
+                MergingMediaSource(true, videoSource, audioSource)
+            } else {
+                videoSource
+            }
+        }
+
+        if (!details.audioOnlyUrl.isNullOrBlank()) {
+            val audioItem = MediaItem.Builder()
+                .setUri(details.audioOnlyUrl)
+                .setMediaMetadata(metadata)
+                .build()
+            return ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(audioItem)
+        }
+
+        if (!details.hlsUrl.isNullOrBlank()) {
+            val item = MediaItem.Builder()
+                .setUri(details.hlsUrl)
+                .setMediaMetadata(metadata)
+                .build()
+            return HlsMediaSource.Factory(dataSourceFactory).createMediaSource(item)
+        }
+
+        return null
+    }
+
+    private fun saveToHistory(video: VideoItem) {
+        scope.launch(Dispatchers.IO) {
+            dao.upsertHistory(
+                HistoryEntity(
+                    videoId = video.id,
+                    url = video.url,
+                    title = video.title,
+                    uploaderName = video.uploaderName,
+                    thumbnailUrl = video.thumbnailUrl,
+                    durationSeconds = video.durationSeconds,
+                    playedAtMillis = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    private fun startProgressTicker() {
+        progressJob?.cancel()
+        progressJob = scope.launch {
+            while (true) {
+                val player = servicePlayer
+                if (player != null) {
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    val dur = player.duration.coerceAtLeast(0L)
+                    _uiState.update {
+                        it.copy(
+                            positionMs = pos,
+                            durationMs = if (dur > 0L) dur else it.durationMs,
+                            isPlaying = player.isPlaying
+                        )
+                    }
+                }
+                delay(500L)
+            }
+        }
+    }
+}

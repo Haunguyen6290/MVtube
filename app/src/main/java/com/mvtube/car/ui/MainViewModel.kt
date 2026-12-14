@@ -1,0 +1,269 @@
+package com.mvtube.car.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.mvtube.car.MVtubeApp
+import com.mvtube.car.data.local.FavoriteEntity
+import com.mvtube.car.data.model.CarCategory
+import com.mvtube.car.data.model.VideoItem
+import com.mvtube.car.updater.AppUpdater
+import com.mvtube.car.updater.UpdateInfo
+import com.mvtube.car.voice.VietnameseVoiceParser
+import com.mvtube.car.voice.VoiceCommand
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class CarTab {
+    HOME, SEARCH, FAVORITES, HISTORY, PLAYER
+}
+
+data class UpdateUiState(
+    val availableUpdate: UpdateInfo? = null,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Int = 0,
+    val downloadedApk: File? = null,
+    val error: String? = null,
+    val needsInstallPermissionHint: Boolean = false
+)
+
+data class MainUiState(
+    val activeTab: CarTab = CarTab.HOME,
+    val selectedCategory: CarCategory = CarCategory.TRENDING,
+    val homeVideos: List<VideoItem> = emptyList(),
+    val isLoadingHome: Boolean = false,
+    val homeError: String? = null,
+    val searchQuery: String = "",
+    val searchResults: List<VideoItem> = emptyList(),
+    val isSearching: Boolean = false,
+    val searchError: String? = null
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as MVtubeApp
+    private val repository = app.repository
+    private val dao = app.database.dao()
+    val playerController = app.playerController
+
+    private val _uiState = MutableStateFlow(MainUiState())
+    val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    private val _updateState = MutableStateFlow(UpdateUiState())
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
+    val historyVideos: StateFlow<List<VideoItem>> = dao.observeHistory()
+        .map { list -> list.map { it.toVideoItem() } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val favoriteVideos: StateFlow<List<VideoItem>> = dao.observeFavorites()
+        .map { list -> list.map { it.toVideoItem() } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val favoriteIds: StateFlow<Set<String>> = favoriteVideos
+        .map { list -> list.map { it.id }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
+    init {
+        playerController.ensureServiceConnected()
+        loadCategory(CarCategory.TRENDING)
+        checkAppUpdate()
+    }
+
+    fun checkAppUpdate() {
+        viewModelScope.launch {
+            val info = AppUpdater.checkForUpdate()
+            if (info != null) {
+                _updateState.update { it.copy(availableUpdate = info, error = null) }
+            }
+        }
+    }
+
+    fun startUpdateDownload() {
+        val info = _updateState.value.availableUpdate ?: return
+        val existingApk = _updateState.value.downloadedApk
+        if (existingApk != null && existingApk.exists()) {
+            val launched = AppUpdater.installApk(app, existingApk)
+            _updateState.update { it.copy(needsInstallPermissionHint = !launched) }
+            return
+        }
+
+        _updateState.update {
+            it.copy(isDownloading = true, downloadProgress = 0, error = null, needsInstallPermissionHint = false)
+        }
+        viewModelScope.launch {
+            AppUpdater.downloadApk(app, info.downloadUrl) { progress ->
+                _updateState.update { it.copy(downloadProgress = progress) }
+            }.onSuccess { apkFile ->
+                val launched = AppUpdater.installApk(app, apkFile)
+                _updateState.update {
+                    it.copy(
+                        isDownloading = false,
+                        downloadedApk = apkFile,
+                        needsInstallPermissionHint = !launched
+                    )
+                }
+            }.onFailure { err ->
+                _updateState.update {
+                    it.copy(
+                        isDownloading = false,
+                        error = err.localizedMessage ?: "Lỗi tải bản cập nhật"
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _updateState.value = UpdateUiState()
+    }
+
+    fun selectTab(tab: CarTab) {
+        _uiState.update { it.copy(activeTab = tab) }
+    }
+
+    fun selectCategory(category: CarCategory) {
+        if (_uiState.value.selectedCategory == category && _uiState.value.homeVideos.isNotEmpty()) {
+            return
+        }
+        loadCategory(category)
+    }
+
+    fun refreshHome() {
+        loadCategory(_uiState.value.selectedCategory)
+    }
+
+    private fun loadCategory(category: CarCategory) {
+        _uiState.update {
+            it.copy(
+                selectedCategory = category,
+                isLoadingHome = true,
+                homeError = null
+            )
+        }
+        viewModelScope.launch {
+            repository.getCategoryVideos(category)
+                .onSuccess { videos ->
+                    _uiState.update {
+                        it.copy(
+                            homeVideos = videos,
+                            isLoadingHome = false,
+                            homeError = if (videos.isEmpty()) "Không có video nào" else null
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingHome = false,
+                            homeError = "Lỗi tải danh sách: ${err.localizedMessage ?: "Kiểm tra mạng"}"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun search(query: String, autoPlayFirst: Boolean = false) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return
+
+        _uiState.update {
+            it.copy(
+                activeTab = if (autoPlayFirst) it.activeTab else CarTab.SEARCH,
+                searchQuery = trimmed,
+                isSearching = true,
+                searchError = null
+            )
+        }
+
+        viewModelScope.launch {
+            repository.searchVideos(trimmed)
+                .onSuccess { results ->
+                    _uiState.update {
+                        it.copy(
+                            searchResults = results,
+                            isSearching = false,
+                            searchError = if (results.isEmpty()) "Không tìm thấy kết quả" else null
+                        )
+                    }
+                    if (autoPlayFirst && results.isNotEmpty()) {
+                        playVideo(results.first())
+                    } else if (autoPlayFirst) {
+                        _uiState.update {
+                            it.copy(activeTab = CarTab.SEARCH)
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSearching = false,
+                            searchError = "Lỗi tìm kiếm: ${err.localizedMessage ?: "Kiểm tra mạng"}"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun playVideo(video: VideoItem) {
+        _uiState.update { it.copy(activeTab = CarTab.PLAYER) }
+        playerController.playVideo(video)
+    }
+
+    fun playUrl(url: String) {
+        _uiState.update { it.copy(activeTab = CarTab.PLAYER) }
+        playerController.playByUrl(url)
+    }
+
+    fun toggleFavorite(video: VideoItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (dao.isFavorite(video.id)) {
+                dao.removeFavorite(video.id)
+            } else {
+                dao.addFavorite(
+                    FavoriteEntity(
+                        videoId = video.id,
+                        url = video.url,
+                        title = video.title,
+                        uploaderName = video.uploaderName,
+                        thumbnailUrl = video.thumbnailUrl,
+                        durationSeconds = video.durationSeconds,
+                        savedAtMillis = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.clearHistory()
+        }
+    }
+
+    fun handleVoiceText(rawText: String, onHideToBackground: () -> Unit) {
+        when (val cmd = VietnameseVoiceParser.parse(rawText)) {
+            is VoiceCommand.Play -> search(cmd.query, autoPlayFirst = true)
+            is VoiceCommand.Search -> search(cmd.query, autoPlayFirst = false)
+            VoiceCommand.Next -> playerController.playNext()
+            VoiceCommand.Previous -> playerController.playPrevious()
+            VoiceCommand.Pause -> playerController.pause()
+            VoiceCommand.Resume -> playerController.resume()
+            VoiceCommand.HideToBackground -> onHideToBackground()
+            is VoiceCommand.SetAudioOnly -> playerController.toggleAudioOnlyMode(cmd.enabled)
+            VoiceCommand.OpenAppOnly -> Unit
+        }
+    }
+}
