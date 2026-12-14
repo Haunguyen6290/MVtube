@@ -51,6 +51,8 @@ jobs:
           echo "notes=${NOTES}" >> "$GITHUB_OUTPUT"
 
       - name: Run unit tests & build APK
+        env:
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
         run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
 
       - name: Prepare APK file

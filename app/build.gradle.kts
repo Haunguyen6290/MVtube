@@ -1,9 +1,21 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
 }
+
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) {
+        f.inputStream().use { load(it) }
+    }
+}
+val supabaseKey: String = localProps.getProperty("supabase.key")
+    ?: System.getenv("SUPABASE_KEY")
+    ?: ""
 
 android {
     namespace = "com.mvtube.car"
@@ -13,8 +25,11 @@ android {
         applicationId = "com.mvtube.car"
         minSdk = 28
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
+
+        buildConfigField("String", "SUPABASE_URL", "\"https://kibxnlhgdprkevqnbtfy.supabase.co/rest/v1\"")
+        buildConfigField("String", "SUPABASE_KEY", "\"$supabaseKey\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

@@ -5,6 +5,7 @@ import com.mvtube.car.data.extractor.OkHttpDownloader
 import com.mvtube.car.data.extractor.YouTubeRepository
 import com.mvtube.car.data.local.MVtubeDatabase
 import com.mvtube.car.player.PlayerController
+import com.mvtube.car.telemetry.BoxTelemetryReporter
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
@@ -37,6 +38,8 @@ class MVtubeApp : Application() {
             repository = repository,
             dao = database.dao()
         )
+
+        BoxTelemetryReporter.reportAsync(this)
     }
 
     companion object {

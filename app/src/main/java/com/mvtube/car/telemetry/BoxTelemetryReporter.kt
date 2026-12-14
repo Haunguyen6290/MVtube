@@ -1,0 +1,228 @@
+package com.mvtube.car.telemetry
+
+import android.annotation.SuppressLint
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.os.StatFs
+import android.provider.Settings
+import android.telephony.TelephonyManager
+import android.util.Log
+import com.mvtube.car.BuildConfig
+import com.mvtube.car.data.extractor.OkHttpDownloader
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.File
+import java.time.Instant
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.abs
+
+object BoxTelemetryReporter {
+
+    private const val TAG = "BoxTelemetry"
+    private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun reportAsync(context: Context) {
+        val apiKey = BuildConfig.SUPABASE_KEY
+        if (apiKey.isBlank()) {
+            Log.w(TAG, "supabase.key is empty; skipping box telemetry.")
+            return
+        }
+
+        val appContext = context.applicationContext
+        scope.launch {
+            val payload = runCatching { buildPayload(appContext) }.getOrNull() ?: return@launch
+            val delaysMs = longArrayOf(0L, 2_000L, 4_000L)
+
+            for (attempt in delaysMs.indices) {
+                if (delaysMs[attempt] > 0L) {
+                    delay(delaysMs[attempt])
+                }
+                val success = sendUpsert(payload, apiKey)
+                if (success) {
+                    Log.i(TAG, "Box telemetry synced successfully.")
+                    return@launch
+                }
+            }
+            Log.w(TAG, "Box telemetry failed after 3 attempts.")
+        }
+    }
+
+    private fun sendUpsert(payload: JSONObject, apiKey: String): Boolean {
+        return runCatching {
+            val url = "${BuildConfig.SUPABASE_URL}/boxes?on_conflict=android_id"
+            val request = Request.Builder()
+                .url(url)
+                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .header("apikey", apiKey)
+                .header("Authorization", "Bearer $apiKey")
+                .header("Content-Type", "application/json")
+                .header("Prefer", "resolution=merge-duplicates")
+                .build()
+
+            OkHttpDownloader.sharedOkHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "Upsert HTTP ${response.code}: ${response.body?.string()}")
+                }
+                response.isSuccessful
+            }
+        }.getOrDefault(false)
+    }
+
+    @SuppressLint("HardwareIds")
+    internal fun buildPayload(context: Context): JSONObject {
+        val androidId = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ANDROID_ID
+        ).orEmpty().ifBlank { "unknown_${Build.FINGERPRINT.hashCode()}" }
+
+        val serial = readSerialSafely()
+        val ramGb = readRoundedRamGb(context)
+        val storageGb = readRoundedStorageGb()
+        val cpuName = readCpuName()
+        val cpuMaxFreq = readCpuMaxFreq()
+        val cpuAbi = Build.SUPPORTED_ABIS.joinToString(", ")
+        val cpuCores = Runtime.getRuntime().availableProcessors()
+
+        val telephony = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        val networkOperator = runCatching { telephony?.networkOperatorName }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+        val networkCountry = runCatching { telephony?.networkCountryIso }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+
+        val dm = context.resources.displayMetrics
+        val screenRes = "${dm.widthPixels}x${dm.heightPixels}"
+
+        val metadata = JSONObject().apply {
+            put("build_fingerprint", Build.FINGERPRINT)
+            put("build_id", Build.ID)
+            put("build_display", Build.DISPLAY)
+            put("build_model", Build.MODEL)
+            put("build_device", Build.DEVICE)
+            put("build_board", Build.BOARD)
+            put("build_hardware", Build.HARDWARE)
+            put("android_security_patch", Build.VERSION.SECURITY_PATCH)
+            put("screen_resolution", screenRes)
+            put("mvtube_version", BuildConfig.VERSION_NAME)
+            put("mvtube_build", BuildConfig.VERSION_CODE)
+        }
+
+        return JSONObject().apply {
+            put("android_id", androidId)
+            if (!serial.isNullOrBlank()) put("serial_number", serial)
+            put("device_model", Build.MODEL)
+            put("device_manufacturer", Build.MANUFACTURER)
+            put("android_version", Build.VERSION.RELEASE)
+            put("android_sdk_int", Build.VERSION.SDK_INT)
+            put("app_version_code", BuildConfig.VERSION_CODE)
+            put("app_version_name", "MVtube ${BuildConfig.VERSION_NAME}")
+            if (ramGb > 0) put("ram_total_gb", ramGb)
+            if (storageGb > 0) put("storage_total_gb", storageGb)
+            if (cpuName.isNotBlank()) put("cpu_name", cpuName)
+            if (!cpuMaxFreq.isNullOrBlank()) put("cpu_max_freq", cpuMaxFreq)
+            if (cpuAbi.isNotBlank()) put("cpu_abi", cpuAbi)
+            put("cpu_cores", cpuCores)
+            put("build_brand", Build.BRAND)
+            put("build_product", Build.PRODUCT)
+            put("locale", Locale.getDefault().toString())
+            put("timezone", TimeZone.getDefault().id)
+            if (networkOperator != null) put("network_operator", networkOperator)
+            if (networkCountry != null) put("network_country", networkCountry)
+            put("last_seen_at", Instant.now().toString())
+            put("metadata", metadata)
+        }
+    }
+
+    @SuppressLint("MissingPermission", "HardwareIds")
+    private fun readSerialSafely(): String? {
+        val fromProp = runCatching {
+            val clazz = Class.forName("android.os.SystemProperties")
+            val get = clazz.getMethod("get", String::class.java)
+            (get.invoke(null, "ro.serialno") as? String)?.trim()
+        }.getOrNull()
+
+        if (!fromProp.isNullOrBlank() && !fromProp.equals("unknown", ignoreCase = true)) {
+            return fromProp
+        }
+
+        return runCatching {
+            @Suppress("DEPRECATION")
+            val legacy = Build.SERIAL
+            legacy.takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+        }.getOrNull()
+    }
+
+    private fun readRoundedRamGb(context: Context): Int {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return 0
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        val rawGb = info.totalMem.toDouble() / (1024.0 * 1024.0 * 1024.0)
+        val tiers = listOf(1, 2, 3, 4, 6, 8, 12, 16, 32)
+        return tiers.minByOrNull { abs(it - rawGb) } ?: rawGb.toInt().coerceAtLeast(1)
+    }
+
+    private fun readRoundedStorageGb(): Int {
+        return runCatching {
+            val stat = StatFs(Environment.getDataDirectory().path)
+            val rawGb = stat.totalBytes.toDouble() / (1000.0 * 1000.0 * 1000.0)
+            val tiers = listOf(16, 32, 64, 128, 256, 512, 1024)
+            tiers.firstOrNull { it >= rawGb * 0.9 } ?: tiers.last()
+        }.getOrDefault(0)
+    }
+
+    private fun readCpuName(): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val soc = Build.SOC_MODEL
+            if (!soc.isNullOrBlank() && !soc.equals("unknown", ignoreCase = true)) {
+                val mfg = Build.SOC_MANUFACTURER
+                return if (!mfg.isNullOrBlank() && !soc.contains(mfg, ignoreCase = true)) {
+                    "$mfg $soc"
+                } else {
+                    soc
+                }
+            }
+        }
+        val fromProc = runCatching {
+            File("/proc/cpuinfo").readLines().firstNotNullOfOrNull { line ->
+                if (line.startsWith("Hardware", ignoreCase = true) ||
+                    line.startsWith("model name", ignoreCase = true)
+                ) {
+                    line.substringAfter(":").trim().takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+        return fromProc ?: Build.HARDWARE
+    }
+
+    private fun readCpuMaxFreq(): String? {
+        return runCatching {
+            var maxKhz = 0L
+            val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 16)
+            for (i in 0 until cores) {
+                val f = File("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq")
+                if (f.exists() && f.canRead()) {
+                    val khz = f.readText().trim().toLongOrNull() ?: 0L
+                    if (khz > maxKhz) maxKhz = khz
+                }
+            }
+            if (maxKhz > 0L) {
+                val ghz = maxKhz / 1_000_000.0
+                String.format(Locale.US, "%.2f GHz", ghz)
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+}
