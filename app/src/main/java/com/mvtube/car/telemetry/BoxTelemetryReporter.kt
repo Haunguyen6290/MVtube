@@ -1,14 +1,18 @@
 package com.mvtube.car.telemetry
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.provider.Settings
 import android.telephony.TelephonyManager
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.mvtube.car.BuildConfig
 import com.mvtube.car.data.extractor.OkHttpDownloader
 import kotlinx.coroutines.CoroutineScope
@@ -103,6 +107,18 @@ object BoxTelemetryReporter {
         val dm = context.resources.displayMetrics
         val screenRes = "${dm.widthPixels}x${dm.heightPixels}"
 
+        val deviceName = readDeviceName(context)
+        val bluetoothName = readBluetoothName(context)
+        val marketName = readFirstNonBlankProp(
+            "ro.product.marketname",
+            "ro.product.vendor.marketname",
+            "ro.product.odm.marketname"
+        )
+        val vendorModel = readFirstNonBlankProp(
+            "ro.product.vendor.model",
+            "ro.product.odm.model"
+        )
+
         val metadata = JSONObject().apply {
             put("build_fingerprint", Build.FINGERPRINT)
             put("build_id", Build.ID)
@@ -113,6 +129,10 @@ object BoxTelemetryReporter {
             put("build_hardware", Build.HARDWARE)
             put("android_security_patch", Build.VERSION.SECURITY_PATCH)
             put("screen_resolution", screenRes)
+            if (!bluetoothName.isNullOrBlank()) put("bluetooth_name", bluetoothName)
+            if (!deviceName.isNullOrBlank()) put("device_name", deviceName)
+            if (!marketName.isNullOrBlank()) put("market_name", marketName)
+            if (!vendorModel.isNullOrBlank()) put("vendor_model", vendorModel)
             put("mvtube_version", BuildConfig.VERSION_NAME)
             put("mvtube_build", BuildConfig.VERSION_CODE)
         }
@@ -145,12 +165,7 @@ object BoxTelemetryReporter {
 
     @SuppressLint("MissingPermission", "HardwareIds")
     private fun readSerialSafely(): String? {
-        val fromProp = runCatching {
-            val clazz = Class.forName("android.os.SystemProperties")
-            val get = clazz.getMethod("get", String::class.java)
-            (get.invoke(null, "ro.serialno") as? String)?.trim()
-        }.getOrNull()
-
+        val fromProp = readSystemProperty("ro.serialno")
         if (!fromProp.isNullOrBlank() && !fromProp.equals("unknown", ignoreCase = true)) {
             return fromProp
         }
@@ -159,6 +174,68 @@ object BoxTelemetryReporter {
             @Suppress("DEPRECATION")
             val legacy = Build.SERIAL
             legacy.takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+        }.getOrNull()
+    }
+
+    private fun readDeviceName(context: Context): String? {
+        return runCatching {
+            Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun readBluetoothName(context: Context): String? {
+        // 1. Settings.Secure "bluetooth_name" (works on most Qualcomm car boxes without runtime permission)
+        val secureBt = runCatching {
+            Settings.Secure.getString(context.contentResolver, "bluetooth_name")
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+        if (secureBt != null) return secureBt
+
+        // 2. OEM Bluetooth system properties
+        val propBt = readFirstNonBlankProp(
+            "persist.sys.bt.name",
+            "persist.vendor.bt.name",
+            "ro.bluetooth.name"
+        )
+        if (propBt != null) return propBt
+
+        // 3. BluetoothAdapter.name (only if permission already granted or Android < 12)
+        val canReadAdapter = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_CONNECT
+            ) == PackageManager.PERMISSION_GRANTED
+        if (canReadAdapter) {
+            val adapterName = runCatching {
+                val bm = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                bm?.adapter?.name?.trim()?.takeIf { it.isNotBlank() }
+            }.getOrNull()
+            if (adapterName != null) return adapterName
+        }
+
+        // 4. Fallback to system device_name
+        return readDeviceName(context)
+    }
+
+    private fun readFirstNonBlankProp(vararg keys: String): String? {
+        for (key in keys) {
+            val value = readSystemProperty(key)
+            if (!value.isNullOrBlank() && !value.equals("unknown", ignoreCase = true)) {
+                return value
+            }
+        }
+        return null
+    }
+
+    private fun readSystemProperty(key: String): String? {
+        return runCatching {
+            val clazz = Class.forName("android.os.SystemProperties")
+            val get = clazz.getMethod("get", String::class.java)
+            (get.invoke(null, key) as? String)?.trim()
         }.getOrNull()
     }
 
