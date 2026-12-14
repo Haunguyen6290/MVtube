@@ -1,5 +1,6 @@
 package com.mvtube.car.ui
 
+import android.view.LayoutInflater
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -112,6 +113,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.mvtube.car.BuildConfig
+import com.mvtube.car.R
 import com.mvtube.car.data.model.CarCategory
 import com.mvtube.car.data.model.QualityOption
 import com.mvtube.car.data.model.VideoItem
@@ -127,6 +129,7 @@ import com.mvtube.car.ui.theme.LocalCarDimens
 import com.mvtube.car.ui.theme.computeCarDimens
 import com.mvtube.car.voice.VoiceUiState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun CarAppScreen(
@@ -165,6 +168,7 @@ fun CarAppScreen(
     if (showFullscreen) {
         FullscreenPlayerView(
             playerState = playerState,
+            positionMsFlow = viewModel.playerController.positionMsFlow,
             exoPlayer = exoPlayer,
             surfaceAttachTick = surfaceAttachTick,
             onExitFullscreen = { onSetFullscreen(false) },
@@ -248,6 +252,7 @@ fun CarAppScreen(
 
                         CarTab.PLAYER -> PlayerContent(
                             playerState = playerState,
+                            positionMsFlow = viewModel.playerController.positionMsFlow,
                             exoPlayer = exoPlayer,
                             surfaceAttachTick = surfaceAttachTick,
                             isFavorite = playerState.currentVideo?.id in favoriteIds,
@@ -835,6 +840,7 @@ private fun VideoCard(
 @Composable
 private fun PlayerContent(
     playerState: PlayerUiState,
+    positionMsFlow: StateFlow<Long>,
     exoPlayer: ExoPlayer?,
     surfaceAttachTick: Int,
     isFavorite: Boolean,
@@ -874,6 +880,7 @@ private fun PlayerContent(
                         .weight(dimens.playerWeight)
                         .fillMaxHeight(),
                     playerState = playerState,
+                    positionMsFlow = positionMsFlow,
                     exoPlayer = exoPlayer,
                     surfaceAttachTick = surfaceAttachTick,
                     isFavorite = isFavorite,
@@ -902,6 +909,7 @@ private fun PlayerContent(
             PlayerMainColumn(
                 modifier = Modifier.fillMaxSize(),
                 playerState = playerState,
+                positionMsFlow = positionMsFlow,
                 exoPlayer = exoPlayer,
                 surfaceAttachTick = surfaceAttachTick,
                 isFavorite = isFavorite,
@@ -925,6 +933,7 @@ private fun PlayerContent(
 private fun PlayerMainColumn(
     modifier: Modifier,
     playerState: PlayerUiState,
+    positionMsFlow: StateFlow<Long>,
     exoPlayer: ExoPlayer?,
     surfaceAttachTick: Int,
     isFavorite: Boolean,
@@ -962,17 +971,13 @@ private fun PlayerMainColumn(
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            useController = false
-                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                            keepScreenOn = true
+                        (LayoutInflater.from(ctx).inflate(R.layout.view_car_player, null) as PlayerView).apply {
                             tag = surfaceAttachTick
                             player = exoPlayer
                         }
                     },
                     update = { view ->
                         if (view.player !== exoPlayer || view.tag != surfaceAttachTick) {
-                            view.player = null
                             view.player = exoPlayer
                             view.tag = surfaceAttachTick
                         }
@@ -1044,29 +1049,14 @@ private fun PlayerMainColumn(
             overflow = TextOverflow.Ellipsis
         )
 
-        // Seekbar
-        val duration = playerState.durationMs.coerceAtLeast(1L)
-        val position = playerState.positionMs.coerceIn(0L, duration)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(formatDuration(position), color = CarTextSecondary, fontSize = 13.sp)
-            Slider(
-                value = position.toFloat(),
-                onValueChange = { onSeekTo(it.toLong()) },
-                valueRange = 0f..duration.toFloat(),
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 8.dp),
-                colors = SliderDefaults.colors(
-                    thumbColor = CarAccentRed,
-                    activeTrackColor = CarAccentRed,
-                    inactiveTrackColor = CarSurfaceVariant
-                )
-            )
-            Text(formatDuration(duration), color = CarTextSecondary, fontSize = 13.sp)
-        }
+        // Isolated Seekbar (only recomposes itself every 500ms, never the video view!)
+        PlayerSeekBar(
+            positionMsFlow = positionMsFlow,
+            durationMs = playerState.durationMs,
+            onSeekTo = onSeekTo,
+            textColor = CarTextSecondary,
+            inactiveTrackColor = CarSurfaceVariant
+        )
 
         // Large Car Transport Controls
         Row(
@@ -1408,10 +1398,45 @@ private fun MiniPlayerBar(
     }
 }
 
+@Composable
+private fun PlayerSeekBar(
+    positionMsFlow: StateFlow<Long>,
+    durationMs: Long,
+    onSeekTo: (Long) -> Unit,
+    textColor: Color,
+    inactiveTrackColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val positionMs by positionMsFlow.collectAsStateWithLifecycle()
+    val duration = durationMs.coerceAtLeast(1L)
+    val position = positionMs.coerceIn(0L, duration)
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(formatDuration(position), color = textColor, fontSize = 13.sp)
+        Slider(
+            value = position.toFloat(),
+            onValueChange = { onSeekTo(it.toLong()) },
+            valueRange = 0f..duration.toFloat(),
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 8.dp),
+            colors = SliderDefaults.colors(
+                thumbColor = CarAccentRed,
+                activeTrackColor = CarAccentRed,
+                inactiveTrackColor = inactiveTrackColor
+            )
+        )
+        Text(formatDuration(duration), color = textColor, fontSize = 13.sp)
+    }
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 private fun FullscreenPlayerView(
     playerState: PlayerUiState,
+    positionMsFlow: StateFlow<Long>,
     exoPlayer: ExoPlayer?,
     surfaceAttachTick: Int,
     onExitFullscreen: () -> Unit,
@@ -1449,17 +1474,19 @@ private fun FullscreenPlayerView(
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        useController = false
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        keepScreenOn = true
+                    (LayoutInflater.from(ctx).inflate(R.layout.view_car_player, null) as PlayerView).apply {
+                        tag = surfaceAttachTick
                         player = exoPlayer
                     }
                 },
                 update = { view ->
-                    if (view.player !== exoPlayer) {
+                    if (view.player !== exoPlayer || view.tag != surfaceAttachTick) {
                         view.player = exoPlayer
+                        view.tag = surfaceAttachTick
                     }
+                },
+                onRelease = { view ->
+                    view.player = null
                 }
             )
         }
@@ -1550,31 +1577,15 @@ private fun FullscreenPlayerView(
                     }
                 }
 
-                // Bottom seekbar
-                val duration = playerState.durationMs.coerceAtLeast(1L)
-                val position = playerState.positionMs.coerceIn(0L, duration)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(formatDuration(position), color = Color.White, fontSize = 14.sp)
-                    Slider(
-                        value = position.toFloat(),
-                        onValueChange = { onSeekTo(it.toLong()) },
-                        valueRange = 0f..duration.toFloat(),
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 10.dp),
-                        colors = SliderDefaults.colors(
-                            thumbColor = CarAccentRed,
-                            activeTrackColor = CarAccentRed,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.35f)
-                        )
-                    )
-                    Text(formatDuration(duration), color = Color.White, fontSize = 14.sp)
-                }
+                // Bottom isolated seekbar
+                PlayerSeekBar(
+                    positionMsFlow = positionMsFlow,
+                    durationMs = playerState.durationMs,
+                    onSeekTo = onSeekTo,
+                    textColor = Color.White,
+                    inactiveTrackColor = Color.White.copy(alpha = 0.35f),
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
             }
         }
     }

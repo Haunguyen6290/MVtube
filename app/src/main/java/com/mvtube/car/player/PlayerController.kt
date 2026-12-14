@@ -48,7 +48,6 @@ data class PlayerUiState(
     val isLoadingStream: Boolean = false,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
-    val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val upNextQueue: List<VideoItem> = emptyList(),
     val errorMessage: String? = null
@@ -68,6 +67,10 @@ class PlayerController(
     private val _exoPlayerFlow = MutableStateFlow<ExoPlayer?>(null)
     val exoPlayerFlow: StateFlow<ExoPlayer?> = _exoPlayerFlow.asStateFlow()
 
+    // Isolated position flow so 500ms progress ticks ONLY recompose the SeekBar, never the VideoView
+    private val _positionMsFlow = MutableStateFlow(0L)
+    val positionMsFlow: StateFlow<Long> = _positionMsFlow.asStateFlow()
+
     private val _surfaceAttachTick = MutableStateFlow(0)
     val surfaceAttachTick: StateFlow<Int> = _surfaceAttachTick.asStateFlow()
 
@@ -80,7 +83,7 @@ class PlayerController(
     private var progressJob: Job? = null
 
     private val playedHistoryStack = ArrayDeque<VideoItem>()
-    private var preferredHeight = 720
+    private var preferredHeight = 360
     private var isAppInBackground = false
     private var isFloatingWindowActive = false
 
@@ -160,12 +163,12 @@ class PlayerController(
         }
 
         loadJob?.cancel()
+        _positionMsFlow.value = 0L
         _uiState.update {
             it.copy(
                 currentVideo = video,
                 isLoadingStream = true,
                 errorMessage = null,
-                positionMs = 0L,
                 durationMs = video.durationSeconds.coerceAtLeast(0L) * 1000L
             )
         }
@@ -236,7 +239,7 @@ class PlayerController(
         val player = servicePlayer ?: return
         val clamped = positionMs.coerceIn(0L, player.duration.coerceAtLeast(0L))
         player.seekTo(clamped)
-        _uiState.update { it.copy(positionMs = clamped) }
+        _positionMsFlow.value = clamped
     }
 
     fun seekRelative(deltaMs: Long) {
@@ -298,29 +301,28 @@ class PlayerController(
     fun setAppInBackground(inBackground: Boolean) {
         if (isAppInBackground == inBackground) return
         isAppInBackground = inBackground
-        applyVideoTrackState()
-        if (!inBackground) {
-            notifyForegroundSurfaceReady()
+        if (inBackground) {
+            val player = servicePlayer
+            if (player != null && (player.isPlaying || player.playWhenReady)) {
+                promoteForegroundService()
+            }
         }
     }
 
     fun setFloatingWindowActive(active: Boolean) {
         if (isFloatingWindowActive == active) return
         isFloatingWindowActive = active
-        applyVideoTrackState()
+        if (!active) {
+            notifyForegroundSurfaceReady()
+        }
     }
 
     private fun applyVideoTrackState() {
         val player = servicePlayer ?: return
-        val shouldDisableVideo = _uiState.value.audioOnlyMode ||
-            (isAppInBackground && !isFloatingWindowActive)
-
-        if (isAppInBackground && (player.isPlaying || player.playWhenReady)) {
-            promoteForegroundService()
-        }
-
-        // Do NOT call clearVideoSurface() here — let PlayerView/TextureView manage its own surface
-        // so returning from background never leaves a black screen!
+        // Only disable video track when user explicitly chooses Audio-Only mode.
+        // Keeping video track enabled across background/foreground with TextureView avoids
+        // black flash, codec reset, and keyframe rebuffering when returning to MVtube!
+        val shouldDisableVideo = _uiState.value.audioOnlyMode
         player.trackSelectionParameters = player.trackSelectionParameters
             .buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, shouldDisableVideo)
@@ -345,10 +347,9 @@ class PlayerController(
             if (player != null) {
                 promoteForegroundService()
 
-                val disableVideo = audioOnly || (isAppInBackground && !isFloatingWindowActive)
                 player.trackSelectionParameters = player.trackSelectionParameters
                     .buildUpon()
-                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, disableVideo)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly)
                     .build()
 
                 val metadata = MediaMetadata.Builder()
@@ -466,12 +467,9 @@ class PlayerController(
                 if (player != null) {
                     val pos = player.currentPosition.coerceAtLeast(0L)
                     val dur = player.duration.coerceAtLeast(0L)
-                    _uiState.update {
-                        it.copy(
-                            positionMs = pos,
-                            durationMs = if (dur > 0L) dur else it.durationMs,
-                            isPlaying = player.isPlaying
-                        )
+                    _positionMsFlow.value = pos
+                    if (dur > 0L && dur != _uiState.value.durationMs) {
+                        _uiState.update { it.copy(durationMs = dur) }
                     }
                 }
                 delay(500L)
