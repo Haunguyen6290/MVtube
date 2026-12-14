@@ -953,6 +953,9 @@ private fun PlayerMainColumn(
                         if (view.player !== exoPlayer) {
                             view.player = exoPlayer
                         }
+                    },
+                    onRelease = { view ->
+                        view.player = null
                     }
                 )
             }
@@ -1660,6 +1663,9 @@ private fun PipVideoView(exoPlayer: ExoPlayer?, playerState: PlayerUiState) {
                     if (view.player !== exoPlayer) {
                         view.player = exoPlayer
                     }
+                },
+                onRelease = { view ->
+                    view.player = null
                 }
             )
         }

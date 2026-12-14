@@ -2,9 +2,11 @@ package com.mvtube.car.player
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -76,6 +78,8 @@ class PlayerController(
 
     private val playedHistoryStack = ArrayDeque<VideoItem>()
     private var preferredHeight = 720
+    private var isAppInBackground = false
+    private var isFloatingWindowActive = false
 
     private val dataSourceFactory by lazy {
         OkHttpDataSource.Factory(OkHttpDownloader.sharedOkHttpClient)
@@ -284,6 +288,44 @@ class PlayerController(
         )
     }
 
+    fun setAppInBackground(inBackground: Boolean) {
+        if (isAppInBackground == inBackground) return
+        isAppInBackground = inBackground
+        applyVideoTrackState()
+    }
+
+    fun setFloatingWindowActive(active: Boolean) {
+        if (isFloatingWindowActive == active) return
+        isFloatingWindowActive = active
+        applyVideoTrackState()
+    }
+
+    private fun applyVideoTrackState() {
+        val player = servicePlayer ?: return
+        val shouldDisableVideo = _uiState.value.audioOnlyMode ||
+            (isAppInBackground && !isFloatingWindowActive)
+
+        if (isAppInBackground && (player.isPlaying || player.playWhenReady)) {
+            promoteForegroundService()
+        }
+
+        if (shouldDisableVideo) {
+            player.clearVideoSurface()
+        }
+
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, shouldDisableVideo)
+            .build()
+    }
+
+    private fun promoteForegroundService() {
+        runCatching {
+            val intent = Intent(context, PlaybackService::class.java)
+            ContextCompat.startForegroundService(context, intent)
+        }
+    }
+
     private fun startStreamPlayback(
         details: StreamDetails,
         quality: QualityOption?,
@@ -293,6 +335,14 @@ class PlayerController(
         val action = {
             val player = servicePlayer
             if (player != null) {
+                promoteForegroundService()
+
+                val disableVideo = audioOnly || (isAppInBackground && !isFloatingWindowActive)
+                player.trackSelectionParameters = player.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, disableVideo)
+                    .build()
+
                 val metadata = MediaMetadata.Builder()
                     .setTitle(details.video.title)
                     .setArtist(details.video.uploaderName)

@@ -6,10 +6,13 @@ import android.app.SearchManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Rational
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -23,6 +26,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mvtube.car.player.FloatingPlayerService
 import com.mvtube.car.ui.CarAppScreen
 import com.mvtube.car.ui.MainViewModel
 import com.mvtube.car.ui.theme.MVtubeTheme
@@ -79,9 +83,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        FloatingPlayerService.stop(this)
+        viewModel.playerController.setAppInBackground(false)
+    }
+
     override fun onResume() {
         super.onResume()
         viewModel.checkAppUpdateIfStale()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isInPictureInPictureMode && !isChangingConfigurations) {
+            viewModel.playerController.setAppInBackground(true)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -96,8 +113,9 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipMode = isInPictureInPictureMode
-        if (isInPictureInPictureMode && isFullscreen) {
-            setFullscreenMode(false)
+        if (isInPictureInPictureMode) {
+            if (isFullscreen) setFullscreenMode(false)
+            viewModel.playerController.setAppInBackground(false)
         }
     }
 
@@ -144,19 +162,30 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun hideToBackground() {
-        // Move MVtube behind maps/home while PlaybackService keeps music running!
+        // Switch cleanly to audio-only background BEFORE destroying the video surface
+        viewModel.playerController.setAppInBackground(true)
         moveTaskToBack(true)
     }
 
     private fun enterPipIfSupported() {
-        if (packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
-            val params = PictureInPictureParams.Builder()
-                .setAspectRatio(Rational(16, 9))
-                .build()
-            enterPictureInPictureMode(params)
-        } else {
-            hideToBackground()
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(
+                this,
+                "Hãy bật quyền 'Hiển thị trên ứng dụng khác' cho MVtube rồi bấm lại",
+                Toast.LENGTH_LONG
+            ).show()
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            runCatching { startActivity(intent) }
+            return
         }
+
+        // Launch draggable floating video window on top of Vietmap / Google Maps / all apps
+        viewModel.playerController.setFloatingWindowActive(true)
+        FloatingPlayerService.start(this)
+        moveTaskToBack(true)
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
