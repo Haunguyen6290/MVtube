@@ -24,7 +24,7 @@ object AppUpdater {
     private const val LATEST_RELEASE_API =
         "https://api.github.com/repos/Haunguyen6290/MVtube/releases/latest"
 
-    suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
+    suspend fun checkForUpdate(): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
         runCatching {
             val request = Request.Builder()
                 .url(LATEST_RELEASE_API)
@@ -33,17 +33,19 @@ object AppUpdater {
                 .build()
 
             OkHttpDownloader.sharedOkHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext null
-                val body = response.body?.string() ?: return@withContext null
+                if (!response.isSuccessful) {
+                    error("Không kiểm tra được cập nhật (HTTP ${response.code})")
+                }
+                val body = response.body?.string() ?: error("Phản hồi trống từ máy chủ")
                 val json = JSONObject(body)
 
                 val tagName = json.optString("tag_name").trim()
                 val remoteVersion = tagName.removePrefix("v").removePrefix("V")
                 if (!isNewerVersion(remoteVersion, BuildConfig.VERSION_NAME)) {
-                    return@withContext null
+                    return@runCatching null
                 }
 
-                val assets = json.optJSONArray("assets") ?: return@withContext null
+                val assets = json.optJSONArray("assets") ?: return@runCatching null
                 var apkUrl: String? = null
                 for (i in 0 until assets.length()) {
                     val asset = assets.optJSONObject(i) ?: continue
@@ -54,7 +56,9 @@ object AppUpdater {
                     }
                 }
 
-                if (apkUrl.isNullOrBlank()) return@withContext null
+                if (apkUrl.isNullOrBlank() || !isTrustedDownloadUrl(apkUrl)) {
+                    return@runCatching null
+                }
 
                 UpdateInfo(
                     versionName = remoteVersion,
@@ -62,7 +66,12 @@ object AppUpdater {
                     downloadUrl = apkUrl
                 )
             }
-        }.getOrNull()
+        }
+    }
+
+    internal fun isTrustedDownloadUrl(url: String): Boolean {
+        return url.startsWith("https://github.com/Haunguyen6290/MVtube/") ||
+            url.startsWith("https://objects.githubusercontent.com/")
     }
 
     suspend fun downloadApk(
@@ -71,6 +80,7 @@ object AppUpdater {
         onProgress: (Int) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
+            require(isTrustedDownloadUrl(downloadUrl)) { "Nguồn tải bản cập nhật không hợp lệ" }
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
             val apkFile = File(updatesDir, "MVtube-update.apk")
             if (apkFile.exists()) apkFile.delete()

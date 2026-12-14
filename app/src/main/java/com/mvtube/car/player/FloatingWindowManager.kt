@@ -54,12 +54,15 @@ object FloatingWindowManager {
         val heightPx = (widthPx * 9 / 16)
         val marginPx = (16 * density).toInt()
 
+        if (MVtubeApp.instance.playerController.uiState.value.audioOnlyMode) {
+            MVtubeApp.instance.playerController.toggleAudioOnlyMode(forceValue = false)
+        }
+
         val params = WindowManager.LayoutParams(
             widthPx,
             heightPx,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -135,8 +138,12 @@ object FloatingWindowManager {
             android.R.drawable.ic_media_pause,
             "Phát / Tạm dừng"
         ) {
+            val wasPlaying = MVtubeApp.instance.playerController.uiState.value.isPlaying
             MVtubeApp.instance.playerController.togglePlayPause()
-            updatePlayPauseIcon()
+            playPauseBtn?.setImageResource(
+                if (wasPlaying) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause
+            )
+            mainHandler.postDelayed({ updatePlayPauseIcon() }, 180L)
         }
         playPauseBtn = toggleBtn
 
@@ -178,8 +185,10 @@ object FloatingWindowManager {
                         isDragging = true
                     }
                     if (isDragging) {
-                        params.x = initialX + dx
-                        params.y = initialY + dy
+                        val maxX = (dm.widthPixels - widthPx).coerceAtLeast(0)
+                        val maxY = (dm.heightPixels - heightPx).coerceAtLeast(0)
+                        params.x = (initialX + dx).coerceIn(0, maxX)
+                        params.y = (initialY + dy).coerceIn(0, maxY)
                         runCatching { wm.updateViewLayout(container, params) }
                     }
                     true
@@ -228,7 +237,6 @@ object FloatingWindowManager {
         controlsOverlay = null
         playPauseBtn = null
         MVtubeApp.instance.playerController.setFloatingWindowActive(false)
-        MVtubeApp.instance.playerController.notifyForegroundSurfaceReady()
     }
 
     private fun attachPlayerToTexture() {

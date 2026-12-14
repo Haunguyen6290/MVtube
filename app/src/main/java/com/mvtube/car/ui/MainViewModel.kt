@@ -13,6 +13,7 @@ import com.mvtube.car.voice.VietnameseVoiceParser
 import com.mvtube.car.voice.VoiceCommand
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -75,6 +76,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
     private var lastUpdateCheckMillis: Long = 0L
+    private var homeLoadJob: Job? = null
+    private var searchJob: Job? = null
 
     init {
         playerController.ensureServiceConnected()
@@ -96,24 +99,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _updateState.update { it.copy(isChecking = true, manualMessage = null, error = null) }
         }
         viewModelScope.launch {
-            val info = AppUpdater.checkForUpdate()
-            if (info != null) {
-                _updateState.update {
-                    it.copy(
-                        isChecking = false,
-                        availableUpdate = info,
-                        manualMessage = null,
-                        error = null
-                    )
+            AppUpdater.checkForUpdate()
+                .onSuccess { info ->
+                    if (info != null) {
+                        _updateState.update {
+                            it.copy(
+                                isChecking = false,
+                                availableUpdate = info,
+                                manualMessage = null,
+                                error = null
+                            )
+                        }
+                    } else {
+                        _updateState.update {
+                            it.copy(
+                                isChecking = false,
+                                manualMessage = if (manual) "Bạn đang dùng bản mới nhất (v${com.mvtube.car.BuildConfig.VERSION_NAME})" else null
+                            )
+                        }
+                    }
                 }
-            } else {
-                _updateState.update {
-                    it.copy(
-                        isChecking = false,
-                        manualMessage = if (manual) "Bạn đang dùng bản mới nhất (v${com.mvtube.car.BuildConfig.VERSION_NAME})" else null
-                    )
+                .onFailure {
+                    _updateState.update {
+                        it.copy(
+                            isChecking = false,
+                            manualMessage = if (manual) "Không kiểm tra được cập nhật. Vui lòng kiểm tra kết nối mạng." else null
+                        )
+                    }
                 }
-            }
         }
     }
 
@@ -172,6 +185,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadCategory(category: CarCategory) {
+        homeLoadJob?.cancel()
         _uiState.update {
             it.copy(
                 selectedCategory = category,
@@ -179,7 +193,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 homeError = null
             )
         }
-        viewModelScope.launch {
+        homeLoadJob = viewModelScope.launch {
             repository.getCategoryVideos(category)
                 .onSuccess { videos ->
                     _uiState.update {
@@ -209,6 +223,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val trimmed = query.trim()
         if (trimmed.isBlank()) return
 
+        searchJob?.cancel()
         _uiState.update {
             it.copy(
                 activeTab = if (autoPlayFirst) it.activeTab else CarTab.SEARCH,
@@ -218,7 +233,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        viewModelScope.launch {
+        searchJob = viewModelScope.launch {
             repository.searchVideos(trimmed)
                 .onSuccess { results ->
                     _uiState.update {

@@ -43,23 +43,23 @@ class OkHttpDownloader private constructor(
             }
         }
 
-        val response = client.newCall(builder.build()).execute()
-        if (response.code == 429) {
-            response.close()
-            throw ReCaptchaException("reCaptcha Challenge requested", url)
+        return client.newCall(builder.build()).execute().use { response ->
+            if (response.code == 429) {
+                throw ReCaptchaException("reCaptcha Challenge requested", url)
+            }
+
+            val responseBodyToReturn = response.body?.string()
+            val latestUrl = response.request.url.toString()
+            val responseHeaders = response.headers.toMultimap()
+
+            Response(
+                response.code,
+                response.message,
+                responseHeaders,
+                responseBodyToReturn,
+                latestUrl
+            )
         }
-
-        val responseBodyToReturn = response.body?.string()
-        val latestUrl = response.request.url.toString()
-        val responseHeaders = response.headers.toMultimap()
-
-        return Response(
-            response.code,
-            response.message,
-            responseHeaders,
-            responseBodyToReturn,
-            latestUrl
-        )
     }
 
     companion object {

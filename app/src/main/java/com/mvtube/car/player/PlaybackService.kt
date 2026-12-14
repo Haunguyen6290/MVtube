@@ -127,6 +127,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        FloatingWindowManager.hide()
         MVtubeApp.instance.playerController.detachServicePlayer()
         mediaLibrarySession?.run {
             player.release()

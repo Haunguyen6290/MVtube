@@ -77,31 +77,7 @@ object VietnameseVoiceParser {
             return VoiceCommand.OpenAppOnly
         }
 
-        // Lệnh điều khiển trực tiếp
-        when {
-            matchesAny(cleaned, listOf("bài tiếp theo", "qua bài", "chuyển bài", "bài kế tiếp", "tiếp theo", "next")) ->
-                return VoiceCommand.Next
-
-            matchesAny(cleaned, listOf("bài trước", "quay lại bài trước", "lùi bài", "bài cũ", "previous")) ->
-                return VoiceCommand.Previous
-
-            matchesAny(cleaned, listOf("tạm dừng", "dừng lại", "dừng nhạc", "tắt nhạc", "ngừng phát", "pause")) ->
-                return VoiceCommand.Pause
-
-            matchesAny(cleaned, listOf("phát tiếp", "tiếp tục", "mở lại nhạc", "chơi tiếp", "play", "resume")) ->
-                return VoiceCommand.Resume
-
-            matchesAny(cleaned, listOf("ẩn màn hình", "ẩn ứng dụng", "chạy nền", "thu nhỏ", "về màn hình chính")) ->
-                return VoiceCommand.HideToBackground
-
-            matchesAny(cleaned, listOf("chỉ nghe nhạc", "chế độ nghe nhạc", "tắt hình", "tiết kiệm 4g")) ->
-                return VoiceCommand.SetAudioOnly(true)
-
-            matchesAny(cleaned, listOf("bật hình", "xem video", "mở hình", "hiện video")) ->
-                return VoiceCommand.SetAudioOnly(false)
-        }
-
-        // Lệnh tìm kiếm (mở danh sách chọn)
+        // Kiểm tra lệnh tìm kiếm tường minh trước (tránh khớp nhầm tên bài hát chứa "play"/"next"/"dừng lại")
         for (prefix in searchPrefixes) {
             if (cleaned.startsWith(prefix)) {
                 val query = cleaned.removePrefix(prefix).trim()
@@ -114,6 +90,30 @@ object VietnameseVoiceParser {
                     return VoiceCommand.Search(finalQuery)
                 }
             }
+        }
+
+        // Lệnh điều khiển trực tiếp (chỉ khớp đúng cụm lệnh, không khớp nhầm tên bài dài)
+        when {
+            matchesCommand(cleaned, listOf("bài tiếp theo", "qua bài", "chuyển bài", "bài kế tiếp", "tiếp theo", "next")) ->
+                return VoiceCommand.Next
+
+            matchesCommand(cleaned, listOf("bài trước", "quay lại bài trước", "lùi bài", "bài cũ", "previous")) ->
+                return VoiceCommand.Previous
+
+            matchesCommand(cleaned, listOf("tạm dừng", "tạm dừng nhạc", "dừng lại", "dừng nhạc", "tắt nhạc", "ngừng phát", "pause")) ->
+                return VoiceCommand.Pause
+
+            matchesCommand(cleaned, listOf("phát tiếp", "tiếp tục", "mở lại nhạc", "chơi tiếp", "play", "resume")) ->
+                return VoiceCommand.Resume
+
+            matchesCommand(cleaned, listOf("ẩn màn hình", "ẩn ứng dụng", "chạy nền", "thu nhỏ", "về màn hình chính")) ->
+                return VoiceCommand.HideToBackground
+
+            matchesCommand(cleaned, listOf("chỉ nghe nhạc", "chế độ nghe nhạc", "tắt hình", "tiết kiệm 4g")) ->
+                return VoiceCommand.SetAudioOnly(true)
+
+            matchesCommand(cleaned, listOf("bật hình", "xem video", "mở hình", "hiện video")) ->
+                return VoiceCommand.SetAudioOnly(false)
         }
 
         // Lệnh phát trực tiếp bài đầu tiên
@@ -158,7 +158,13 @@ object VietnameseVoiceParser {
         return text
     }
 
-    private fun matchesAny(text: String, keywords: List<String>): Boolean {
-        return keywords.any { kw -> text == kw || text.contains(kw) }
+    private fun matchesCommand(text: String, keywords: List<String>): Boolean {
+        val trimmed = text
+            .removeSuffix(" đi")
+            .removeSuffix(" nhé")
+            .removeSuffix(" nha")
+            .removeSuffix(" thôi")
+            .trim()
+        return keywords.any { kw -> text == kw || trimmed == kw }
     }
 }

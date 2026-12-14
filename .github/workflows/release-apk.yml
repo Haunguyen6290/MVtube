@@ -50,6 +50,16 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "notes=${NOTES}" >> "$GITHUB_OUTPUT"
 
+      - name: Verify versionName matches release tag
+        run: |
+          GRADLE_VER=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          TAG_VER="${{ steps.ver.outputs.tag }}"
+          TAG_VER="${TAG_VER#v}"
+          if [ "$GRADLE_VER" != "$TAG_VER" ]; then
+            echo "Mismatch: app/build.gradle.kts versionName=$GRADLE_VER != tag=$TAG_VER"
+            exit 1
+          fi
+
       - name: Run unit tests & build APK
         env:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}

@@ -81,13 +81,19 @@ class YouTubeRepository {
                         }
                     }
 
-                // Add higher-res adaptive video-only streams (720p, 1080p) when we have audio
+                // Add higher-res adaptive video-only streams (720p, 1080p) when we have audio.
+                // Strongly prefer H.264 (avc1) over AV1 (av01) so Qualcomm SM6115 hardware decodes smoothly!
                 if (!bestAudio.isNullOrBlank()) {
                     info.videoOnlyStreams
                         .filter { !it.content.isNullOrBlank() }
-                        .sortedByDescending {
-                            it.format?.mimeType?.contains("mp4", ignoreCase = true) == true
-                        }
+                        .sortedWith(
+                            compareByDescending<org.schabi.newpipe.extractor.stream.VideoStream> {
+                                it.codec?.startsWith("avc1", ignoreCase = true) == true
+                            }.thenByDescending {
+                                it.format?.mimeType?.contains("mp4", ignoreCase = true) == true &&
+                                    it.codec?.startsWith("av01", ignoreCase = true) != true
+                            }
+                        )
                         .forEach { stream ->
                             val height = parseHeight(stream.resolution)
                             if (height in 360..1080 && !qualityMap.containsKey(height)) {
@@ -168,9 +174,14 @@ class YouTubeRepository {
             if (vIndex >= 0) {
                 return url.substring(vIndex + 2).takeWhile { it != '&' && it != '#' }
             }
-            val shortIndex = url.indexOf("youtu.be/")
-            if (shortIndex >= 0) {
-                return url.substring(shortIndex + 9).takeWhile { it != '?' && it != '&' && it != '/' }
+            val prefixes = listOf("youtu.be/", "/shorts/", "/live/", "/embed/")
+            for (prefix in prefixes) {
+                val idx = url.indexOf(prefix)
+                if (idx >= 0) {
+                    val id = url.substring(idx + prefix.length)
+                        .takeWhile { it != '?' && it != '&' && it != '/' && it != '#' }
+                    if (id.isNotBlank()) return id
+                }
             }
             return url.hashCode().toString()
         }

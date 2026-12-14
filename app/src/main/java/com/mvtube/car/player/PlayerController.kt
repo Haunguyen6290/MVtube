@@ -86,6 +86,7 @@ class PlayerController(
     private var preferredHeight = 360
     private var isAppInBackground = false
     private var isFloatingWindowActive = false
+    private var hasRetriedExpiredStream = false
 
     private val dataSourceFactory by lazy {
         OkHttpDataSource.Factory(OkHttpDownloader.sharedOkHttpClient)
@@ -110,6 +111,20 @@ class PlayerController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val current = _uiState.value.currentVideo
+            val isNetworkOrExpired = error.errorCode in listOf(
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+            )
+            if (current != null && isNetworkOrExpired && !hasRetriedExpiredStream) {
+                hasRetriedExpiredStream = true
+                val resumePos = _positionMsFlow.value.coerceAtLeast(0L)
+                reloadCurrentStreamAt(current, resumePos)
+                return
+            }
+
             _uiState.update {
                 it.copy(
                     isBuffering = false,
@@ -149,6 +164,43 @@ class PlayerController(
         servicePlayer?.removeListener(playerListener)
         servicePlayer = null
         _exoPlayerFlow.value = null
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
+        mediaController = null
+    }
+
+    private fun reloadCurrentStreamAt(video: VideoItem, seekPositionMs: Long) {
+        loadJob?.cancel()
+        _uiState.update { it.copy(isLoadingStream = true, errorMessage = null) }
+        loadJob = scope.launch {
+            repository.getStreamDetails(video.url)
+                .onSuccess { details ->
+                    val chosenQuality = details.bestQualityFor(preferredHeight)
+                    _uiState.update {
+                        it.copy(
+                            currentVideo = details.video,
+                            streamDetails = details,
+                            selectedQuality = chosenQuality,
+                            isLoadingStream = false,
+                            errorMessage = null
+                        )
+                    }
+                    startStreamPlayback(
+                        details = details,
+                        quality = chosenQuality,
+                        audioOnly = _uiState.value.audioOnlyMode,
+                        seekPositionMs = seekPositionMs
+                    )
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingStream = false,
+                            errorMessage = "Không tải được video: ${err.localizedMessage ?: "Kiểm tra mạng"}"
+                        )
+                    }
+                }
+        }
     }
 
     fun playVideo(video: VideoItem, addToBackStack: Boolean = true) {
@@ -163,6 +215,7 @@ class PlayerController(
         }
 
         loadJob?.cancel()
+        hasRetriedExpiredStream = false
         _positionMsFlow.value = 0L
         _uiState.update {
             it.copy(
@@ -301,12 +354,8 @@ class PlayerController(
     fun setAppInBackground(inBackground: Boolean) {
         if (isAppInBackground == inBackground) return
         isAppInBackground = inBackground
-        if (inBackground) {
-            val player = servicePlayer
-            if (player != null && (player.isPlaying || player.playWhenReady)) {
-                promoteForegroundService()
-            }
-        }
+        // Media3 MediaLibraryService automatically manages Foreground Service when playing;
+        // do NOT call startForegroundService() from onStop() to avoid Android 13-16 exceptions.
     }
 
     fun setFloatingWindowActive(active: Boolean) {
@@ -314,25 +363,6 @@ class PlayerController(
         isFloatingWindowActive = active
         if (!active) {
             notifyForegroundSurfaceReady()
-        }
-    }
-
-    private fun applyVideoTrackState() {
-        val player = servicePlayer ?: return
-        // Only disable video track when user explicitly chooses Audio-Only mode.
-        // Keeping video track enabled across background/foreground with TextureView avoids
-        // black flash, codec reset, and keyframe rebuffering when returning to MVtube!
-        val shouldDisableVideo = _uiState.value.audioOnlyMode
-        player.trackSelectionParameters = player.trackSelectionParameters
-            .buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, shouldDisableVideo)
-            .build()
-    }
-
-    private fun promoteForegroundService() {
-        runCatching {
-            val intent = Intent(context, PlaybackService::class.java)
-            ContextCompat.startForegroundService(context, intent)
         }
     }
 
@@ -345,8 +375,6 @@ class PlayerController(
         val action = {
             val player = servicePlayer
             if (player != null) {
-                promoteForegroundService()
-
                 player.trackSelectionParameters = player.trackSelectionParameters
                     .buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly)

@@ -978,6 +978,7 @@ private fun PlayerMainColumn(
                     },
                     update = { view ->
                         if (view.player !== exoPlayer || view.tag != surfaceAttachTick) {
+                            view.player = null
                             view.player = exoPlayer
                             view.tag = surfaceAttachTick
                         }
@@ -1049,10 +1050,11 @@ private fun PlayerMainColumn(
             overflow = TextOverflow.Ellipsis
         )
 
-        // Isolated Seekbar (only recomposes itself every 500ms, never the video view!)
+        // Isolated Seekbar (only recomposes itself every 500ms, only seeks on release!)
         PlayerSeekBar(
             positionMsFlow = positionMsFlow,
             durationMs = playerState.durationMs,
+            isLive = current.isLive,
             onSeekTo = onSeekTo,
             textColor = CarTextSecondary,
             inactiveTrackColor = CarSurfaceVariant
@@ -1402,6 +1404,7 @@ private fun MiniPlayerBar(
 private fun PlayerSeekBar(
     positionMsFlow: StateFlow<Long>,
     durationMs: Long,
+    isLive: Boolean,
     onSeekTo: (Long) -> Unit,
     textColor: Color,
     inactiveTrackColor: Color,
@@ -1409,16 +1412,41 @@ private fun PlayerSeekBar(
 ) {
     val positionMs by positionMsFlow.collectAsStateWithLifecycle()
     val duration = durationMs.coerceAtLeast(1L)
-    val position = positionMs.coerceIn(0L, duration)
+    var isDragging by remember { mutableStateOf(false) }
+    var dragPosition by remember { mutableStateOf(0f) }
+
+    val displayedPosition = if (isDragging) {
+        dragPosition.toLong().coerceIn(0L, duration)
+    } else {
+        positionMs.coerceIn(0L, duration)
+    }
+
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(formatDuration(position), color = textColor, fontSize = 13.sp)
+        Text(
+            text = if (isLive) "TRỰC TIẾP" else formatDuration(displayedPosition),
+            color = if (isLive) CarAccentRed else textColor,
+            fontSize = 13.sp,
+            fontWeight = if (isLive) FontWeight.Bold else FontWeight.Normal
+        )
         Slider(
-            value = position.toFloat(),
-            onValueChange = { onSeekTo(it.toLong()) },
-            valueRange = 0f..duration.toFloat(),
+            value = if (isLive) 1f else displayedPosition.toFloat(),
+            onValueChange = {
+                if (!isLive) {
+                    isDragging = true
+                    dragPosition = it
+                }
+            },
+            onValueChangeFinished = {
+                if (!isLive && isDragging) {
+                    onSeekTo(dragPosition.toLong())
+                }
+                isDragging = false
+            },
+            enabled = !isLive,
+            valueRange = 0f..(if (isLive) 1f else duration.toFloat()),
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = 8.dp),
@@ -1428,7 +1456,11 @@ private fun PlayerSeekBar(
                 inactiveTrackColor = inactiveTrackColor
             )
         )
-        Text(formatDuration(duration), color = textColor, fontSize = 13.sp)
+        Text(
+            text = if (isLive) "" else formatDuration(duration),
+            color = textColor,
+            fontSize = 13.sp
+        )
     }
 }
 
@@ -1481,6 +1513,7 @@ private fun FullscreenPlayerView(
                 },
                 update = { view ->
                     if (view.player !== exoPlayer || view.tag != surfaceAttachTick) {
+                        view.player = null
                         view.player = exoPlayer
                         view.tag = surfaceAttachTick
                     }
@@ -1581,6 +1614,7 @@ private fun FullscreenPlayerView(
                 PlayerSeekBar(
                     positionMsFlow = positionMsFlow,
                     durationMs = playerState.durationMs,
+                    isLive = current.isLive,
                     onSeekTo = onSeekTo,
                     textColor = Color.White,
                     inactiveTrackColor = Color.White.copy(alpha = 0.35f),

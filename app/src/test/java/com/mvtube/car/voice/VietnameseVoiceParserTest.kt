@@ -30,4 +30,12 @@ class VietnameseVoiceParserTest {
         assertEquals(VoiceCommand.HideToBackground, VietnameseVoiceParser.parse("Mờ vê túp ẩn màn hình"))
         assertEquals(VoiceCommand.SetAudioOnly(true), VietnameseVoiceParser.parse("Chỉ nghe nhạc thôi"))
     }
+
+    @Test
+    fun `does not confuse song titles containing control keywords`() {
+        assertEquals(VoiceCommand.Play("nhạc coldplay"), VietnameseVoiceParser.parse("Phát nhạc Coldplay"))
+        assertEquals(VoiceCommand.Play("next level"), VietnameseVoiceParser.parse("Mở Next Level"))
+        assertEquals(VoiceCommand.Play("đừng dừng lại"), VietnameseVoiceParser.parse("Mở bài Đừng dừng lại"))
+        assertEquals(VoiceCommand.Search("tiếp tục yêu em"), VietnameseVoiceParser.parse("Tìm bài Tiếp tục yêu em"))
+    }
 }
