@@ -27,6 +27,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mvtube.car.player.FloatingWindowManager
+import com.mvtube.car.telemetry.BoxTelemetryReporter
 import com.mvtube.car.ui.CarAppScreen
 import com.mvtube.car.ui.MainViewModel
 import com.mvtube.car.ui.theme.MVtubeTheme
@@ -92,6 +93,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.checkAppUpdateIfStale()
+        BoxTelemetryReporter.reportIfStale(this)
     }
 
     override fun onStop() {

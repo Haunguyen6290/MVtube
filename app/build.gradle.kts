@@ -16,6 +16,15 @@ val localProps = Properties().apply {
 val supabaseKey: String = localProps.getProperty("supabase.key")
     ?: System.getenv("SUPABASE_KEY")
     ?: ""
+val keystorePassword: String = localProps.getProperty("keystore.password")
+    ?: System.getenv("KEYSTORE_PASSWORD")
+    ?: "mvtube2026"
+val keystoreAlias: String = localProps.getProperty("keystore.alias")
+    ?: System.getenv("KEY_ALIAS")
+    ?: "mvtube"
+val keystoreKeyPassword: String = localProps.getProperty("keystore.keyPassword")
+    ?: System.getenv("KEY_PASSWORD")
+    ?: "mvtube2026"
 
 android {
     namespace = "com.mvtube.car"
@@ -25,8 +34,8 @@ android {
         applicationId = "com.mvtube.car"
         minSdk = 28
         targetSdk = 34
-        versionCode = 13
-        versionName = "1.3.9"
+        versionCode = 14
+        versionName = "1.4.0"
 
         buildConfigField("String", "SUPABASE_URL", "\"https://kibxnlhgdprkevqnbtfy.supabase.co/rest/v1\"")
         buildConfigField("String", "SUPABASE_KEY", "\"$supabaseKey\"")
@@ -40,9 +49,9 @@ android {
     signingConfigs {
         create("mvtube") {
             storeFile = file("keystore/mvtube.jks")
-            storePassword = "mvtube2026"
-            keyAlias = "mvtube"
-            keyPassword = "mvtube2026"
+            storePassword = keystorePassword
+            keyAlias = keystoreAlias
+            keyPassword = keystoreKeyPassword
         }
     }
 
@@ -52,7 +61,8 @@ android {
         }
         release {
             signingConfig = signingConfigs.getByName("mvtube")
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

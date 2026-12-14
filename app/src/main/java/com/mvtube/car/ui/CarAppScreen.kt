@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
@@ -118,6 +119,7 @@ import com.mvtube.car.data.model.CarCategory
 import com.mvtube.car.data.model.QualityOption
 import com.mvtube.car.data.model.VideoItem
 import com.mvtube.car.player.PlayerUiState
+import com.mvtube.car.telemetry.BoxTelemetryReporter
 import com.mvtube.car.ui.theme.CarAccentGreen
 import com.mvtube.car.ui.theme.CarAccentRed
 import com.mvtube.car.ui.theme.CarBg
@@ -151,6 +153,66 @@ fun CarAppScreen(
     val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
     val history by viewModel.historyVideos.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val isBoxSuspended by BoxTelemetryReporter.isSuspended.collectAsStateWithLifecycle()
+    val isCheckingAccess by BoxTelemetryReporter.isCheckingAccess.collectAsStateWithLifecycle()
+
+    if (isBoxSuspended) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CarBg)
+                .safeDrawingPadding()
+                .padding(32.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(CarAccentRed.copy(alpha = 0.2f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = CarAccentRed,
+                        modifier = Modifier.size(38.dp)
+                    )
+                }
+                Text(
+                    text = "Không có quyền sử dụng",
+                    color = CarTextPrimary,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "Android Box này không có quyền sử dụng phần mềm MVtube.",
+                    color = CarTextSecondary,
+                    fontSize = 16.sp,
+                    textAlign = TextAlign.Center
+                )
+                Button(
+                    enabled = !isCheckingAccess,
+                    onClick = { BoxTelemetryReporter.reportAsync(context) },
+                    colors = ButtonDefaults.buttonColors(containerColor = CarAccentRed),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = if (isCheckingAccess) "Đang kiểm tra..." else "Kiểm tra lại",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+        return
+    }
 
     if (isInPipMode) {
         PipVideoView(exoPlayer = exoPlayer, playerState = playerState)

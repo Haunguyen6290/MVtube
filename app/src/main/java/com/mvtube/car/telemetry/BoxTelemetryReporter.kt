@@ -14,12 +14,18 @@ import android.telephony.TelephonyManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.mvtube.car.BuildConfig
+import com.mvtube.car.MVtubeApp
 import com.mvtube.car.data.extractor.OkHttpDownloader
+import com.mvtube.car.player.FloatingWindowManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -33,8 +39,30 @@ import kotlin.math.abs
 object BoxTelemetryReporter {
 
     private const val TAG = "BoxTelemetry"
+    private const val PREFS_NAME = "mvtube_access_prefs"
+    private const val KEY_SUSPENDED = "is_box_suspended"
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _isSuspended = MutableStateFlow(false)
+    val isSuspended: StateFlow<Boolean> = _isSuspended.asStateFlow()
+
+    private val _isCheckingAccess = MutableStateFlow(false)
+    val isCheckingAccess: StateFlow<Boolean> = _isCheckingAccess.asStateFlow()
+
+    private var lastReportMillis: Long = 0L
+
+    fun init(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        _isSuspended.value = prefs.getBoolean(KEY_SUSPENDED, false)
+    }
+
+    fun reportIfStale(context: Context) {
+        val now = System.currentTimeMillis()
+        if (_isSuspended.value || now - lastReportMillis >= 10 * 60 * 1000L) {
+            reportAsync(context)
+        }
+    }
 
     fun reportAsync(context: Context) {
         val apiKey = BuildConfig.SUPABASE_KEY
@@ -44,25 +72,48 @@ object BoxTelemetryReporter {
         }
 
         val appContext = context.applicationContext
+        _isCheckingAccess.value = true
         scope.launch {
-            val payload = runCatching { buildPayload(appContext) }.getOrNull() ?: return@launch
-            val delaysMs = longArrayOf(0L, 2_000L, 4_000L)
+            try {
+                val payload = runCatching { buildPayload(appContext) }.getOrNull() ?: return@launch
+                val delaysMs = longArrayOf(0L, 2_000L, 4_000L)
 
-            for (attempt in delaysMs.indices) {
-                if (delaysMs[attempt] > 0L) {
-                    delay(delaysMs[attempt])
+                for (attempt in delaysMs.indices) {
+                    if (delaysMs[attempt] > 0L) {
+                        delay(delaysMs[attempt])
+                    }
+                    val allowed = sendUpsertAndCheckAccess(payload, apiKey)
+                    if (allowed != null) {
+                        lastReportMillis = System.currentTimeMillis()
+                        updateSuspendedState(appContext, suspended = !allowed)
+                        Log.i(TAG, "Box telemetry synced (allowed=$allowed).")
+                        return@launch
+                    }
                 }
-                val success = sendUpsert(payload, apiKey)
-                if (success) {
-                    Log.i(TAG, "Box telemetry synced successfully.")
-                    return@launch
-                }
+                Log.w(TAG, "Box telemetry failed after 3 attempts.")
+            } finally {
+                _isCheckingAccess.value = false
             }
-            Log.w(TAG, "Box telemetry failed after 3 attempts.")
         }
     }
 
-    private fun sendUpsert(payload: JSONObject, apiKey: String): Boolean {
+    private suspend fun updateSuspendedState(context: Context, suspended: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SUSPENDED, suspended)
+            .apply()
+        _isSuspended.value = suspended
+        if (suspended) {
+            withContext(Dispatchers.Main.immediate) {
+                runCatching {
+                    FloatingWindowManager.hide()
+                    MVtubeApp.instance.playerController.pause()
+                }
+            }
+        }
+    }
+
+    private fun sendUpsertAndCheckAccess(payload: JSONObject, apiKey: String): Boolean? {
         return runCatching {
             val url = "${BuildConfig.SUPABASE_URL}/rpc/report_mvtube_box"
             val rpcBody = JSONObject().apply {
@@ -77,12 +128,20 @@ object BoxTelemetryReporter {
                 .build()
 
             OkHttpDownloader.sharedOkHttpClient.newCall(request).execute().use { response ->
+                val bodyText = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    Log.w(TAG, "RPC report_mvtube_box HTTP ${response.code}: ${response.body?.string()}")
+                    Log.w(TAG, "RPC report_mvtube_box HTTP ${response.code}: $bodyText")
+                    return@runCatching null
                 }
-                response.isSuccessful
+                if (bodyText.isNotBlank()) {
+                    val json = runCatching { JSONObject(bodyText) }.getOrNull()
+                    if (json != null && json.has("allowed")) {
+                        return@runCatching json.optBoolean("allowed", true)
+                    }
+                }
+                true
             }
-        }.getOrDefault(false)
+        }.getOrNull()
     }
 
     @SuppressLint("HardwareIds")

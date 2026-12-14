@@ -39,6 +39,7 @@ class MVtubeApp : Application() {
             dao = database.dao()
         )
 
+        BoxTelemetryReporter.init(this)
         BoxTelemetryReporter.reportAsync(this)
     }
 

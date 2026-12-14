@@ -11,3 +11,5 @@
 /*.apk
 /demo_mockups
 /mvtube_demo
+*.jks
+KEYSTORE_BASE64.txt
