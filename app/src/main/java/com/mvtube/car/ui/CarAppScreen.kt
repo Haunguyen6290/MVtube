@@ -86,6 +86,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -122,6 +123,8 @@ import com.mvtube.car.ui.theme.CarSurface
 import com.mvtube.car.ui.theme.CarSurfaceVariant
 import com.mvtube.car.ui.theme.CarTextPrimary
 import com.mvtube.car.ui.theme.CarTextSecondary
+import com.mvtube.car.ui.theme.LocalCarDimens
+import com.mvtube.car.ui.theme.computeCarDimens
 import com.mvtube.car.voice.VoiceUiState
 import kotlinx.coroutines.delay
 
@@ -172,12 +175,16 @@ fun CarAppScreen(
         return
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(CarBg)
             .safeDrawingPadding()
     ) {
+        val carDimens = remember(maxWidth, maxHeight) {
+            computeCarDimens(maxWidth, maxHeight)
+        }
+        CompositionLocalProvider(LocalCarDimens provides carDimens) {
         Row(modifier = Modifier.fillMaxSize()) {
             // Left Car Navigation Rail
             CarNavigationRail(
@@ -379,6 +386,7 @@ fun CarAppScreen(
                 }
             )
         }
+        }
     }
 }
 
@@ -393,13 +401,14 @@ private fun CarNavigationRail(
     onHideToBackground: () -> Unit,
     onCheckUpdate: () -> Unit
 ) {
+    val dimens = LocalCarDimens.current
     Column(
         modifier = Modifier
-            .width(96.dp)
+            .width(dimens.railWidth)
             .fillMaxHeight()
             .background(CarSurface)
             .verticalScroll(rememberScrollState())
-            .padding(vertical = 10.dp, horizontal = 6.dp),
+            .padding(vertical = 10.dp, horizontal = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
@@ -410,7 +419,7 @@ private fun CarNavigationRail(
             // Brand Badge
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(dimens.brandSize)
                     .clip(RoundedCornerShape(12.dp))
                     .background(CarAccentRed),
                 contentAlignment = Alignment.Center
@@ -419,7 +428,7 @@ private fun CarNavigationRail(
                     text = "MV",
                     color = Color.White,
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = 17.sp
+                    fontSize = 16.sp
                 )
             }
 
@@ -469,7 +478,7 @@ private fun CarNavigationRail(
             // Prominent Voice Button for Car Driver
             FilledIconButton(
                 onClick = onVoiceClick,
-                modifier = Modifier.size(50.dp),
+                modifier = Modifier.size(dimens.micButtonSize),
                 shape = CircleShape,
                 colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = if (isListening) CarAccentGreen else CarAccentRed,
@@ -479,7 +488,7 @@ private fun CarNavigationRail(
                 Icon(
                     imageVector = Icons.Default.Mic,
                     contentDescription = "Giọng nói",
-                    modifier = Modifier.size(26.dp)
+                    modifier = Modifier.size(dimens.railIconSize + 2.dp)
                 )
             }
 
@@ -510,6 +519,7 @@ private fun RailNavItem(
     accent: Color = CarAccentRed,
     onClick: () -> Unit
 ) {
+    val dimens = LocalCarDimens.current
     val bgColor = if (selected) accent.copy(alpha = 0.2f) else Color.Transparent
     val contentColor = if (selected) accent else CarTextSecondary
 
@@ -519,20 +529,20 @@ private fun RailNavItem(
             .clip(RoundedCornerShape(12.dp))
             .background(bgColor)
             .clickable(onClick = onClick)
-            .padding(vertical = 7.dp, horizontal = 4.dp),
+            .padding(vertical = 7.dp, horizontal = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
             tint = contentColor,
-            modifier = Modifier.size(22.dp)
+            modifier = Modifier.size(dimens.railIconSize)
         )
         Spacer(modifier = Modifier.height(3.dp))
         Text(
             text = label,
             color = contentColor,
-            fontSize = 11.sp,
+            fontSize = dimens.railLabelSize,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             textAlign = TextAlign.Center,
             maxLines = 2,
@@ -548,10 +558,11 @@ private fun HomeContent(
     onRefresh: () -> Unit,
     onVideoClick: (VideoItem) -> Unit
 ) {
+    val dimens = LocalCarDimens.current
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = dimens.contentPaddingH, vertical = dimens.contentPaddingV)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -600,12 +611,13 @@ private fun SearchContent(
     onVoiceClick: () -> Unit,
     onVideoClick: (VideoItem) -> Unit
 ) {
+    val dimens = LocalCarDimens.current
     val quickTags = listOf("Nhạc Bolero", "Remix lái xe", "Sơn Tùng", "Lệ Quyên", "Lofi chill", "Karaoke")
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = dimens.contentPaddingH, vertical = dimens.contentPaddingV)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -736,10 +748,11 @@ private fun VideoGrid(
     videos: List<VideoItem>,
     onVideoClick: (VideoItem) -> Unit
 ) {
+    val dimens = LocalCarDimens.current
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 230.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        columns = GridCells.Adaptive(minSize = dimens.gridMinCardWidth),
+        horizontalArrangement = Arrangement.spacedBy(dimens.gridSpacing),
+        verticalArrangement = Arrangement.spacedBy(dimens.gridSpacing),
         contentPadding = PaddingValues(bottom = 16.dp)
     ) {
         items(videos, key = { it.id + it.url }) { video ->
@@ -753,6 +766,7 @@ private fun VideoCard(
     video: VideoItem,
     onClick: () -> Unit
 ) {
+    val dimens = LocalCarDimens.current
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -785,19 +799,19 @@ private fun VideoCard(
                         Text(
                             text = if (video.isLive) "TRỰC TIẾP" else formatDuration(video.durationSeconds * 1000L),
                             color = Color.White,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                 }
             }
 
-            Column(modifier = Modifier.padding(12.dp)) {
+            Column(modifier = Modifier.padding(dimens.cardPadding)) {
                 Text(
                     text = video.title,
                     color = CarTextPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = dimens.cardTitleSize,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -805,7 +819,7 @@ private fun VideoCard(
                 Text(
                     text = video.uploaderName,
                     color = CarTextSecondary,
-                    fontSize = 12.sp,
+                    fontSize = dimens.cardSubtitleSize,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -840,21 +854,20 @@ private fun PlayerContent(
         return
     }
 
-    BoxWithConstraints(
+    val dimens = LocalCarDimens.current
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(14.dp)
+            .padding(horizontal = dimens.contentPaddingH, vertical = dimens.contentPaddingV)
     ) {
-        val isWideScreen = maxWidth >= 760.dp
-
-        if (isWideScreen) {
+        if (dimens.showUpNextSidebar) {
             Row(
                 modifier = Modifier.fillMaxSize(),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                horizontalArrangement = Arrangement.spacedBy(dimens.gridSpacing)
             ) {
                 PlayerMainColumn(
                     modifier = Modifier
-                        .weight(1.7f)
+                        .weight(dimens.playerWeight)
                         .fillMaxHeight(),
                     playerState = playerState,
                     exoPlayer = exoPlayer,
@@ -873,7 +886,7 @@ private fun PlayerContent(
 
                 UpNextSidebar(
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(dimens.upNextWeight)
                         .fillMaxHeight(),
                     upNext = playerState.upNextQueue,
                     onSelect = onSelectUpNext
@@ -1003,11 +1016,12 @@ private fun PlayerMainColumn(
 
         Spacer(modifier = Modifier.height(6.dp))
 
+        val dimens = LocalCarDimens.current
         // Video Title & Channel
         Text(
             text = current.title,
             color = CarTextPrimary,
-            fontSize = 16.sp,
+            fontSize = dimens.playerTitleSize,
             fontWeight = FontWeight.Bold,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
@@ -1015,7 +1029,7 @@ private fun PlayerMainColumn(
         Text(
             text = current.uploaderName,
             color = CarTextSecondary,
-            fontSize = 13.sp,
+            fontSize = dimens.cardSubtitleSize,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -1050,15 +1064,15 @@ private fun PlayerMainColumn(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onPrevious, modifier = Modifier.size(46.dp)) {
-                Icon(Icons.Default.SkipPrevious, contentDescription = "Bài trước", tint = CarTextPrimary, modifier = Modifier.size(30.dp))
+            IconButton(onClick = onPrevious, modifier = Modifier.size(dimens.transportBtnSize)) {
+                Icon(Icons.Default.SkipPrevious, contentDescription = "Bài trước", tint = CarTextPrimary, modifier = Modifier.size(dimens.transportIconSize))
             }
-            IconButton(onClick = { onSeekRelative(-10_000L) }, modifier = Modifier.size(46.dp)) {
-                Icon(Icons.Default.Replay10, contentDescription = "Lùi 10s", tint = CarTextPrimary, modifier = Modifier.size(28.dp))
+            IconButton(onClick = { onSeekRelative(-10_000L) }, modifier = Modifier.size(dimens.transportBtnSize)) {
+                Icon(Icons.Default.Replay10, contentDescription = "Lùi 10s", tint = CarTextPrimary, modifier = Modifier.size(dimens.transportIconSize - 2.dp))
             }
             FilledIconButton(
                 onClick = onTogglePlayPause,
-                modifier = Modifier.size(56.dp),
+                modifier = Modifier.size(dimens.playButtonSize),
                 shape = CircleShape,
                 colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = CarAccentRed,
@@ -1068,14 +1082,14 @@ private fun PlayerMainColumn(
                 Icon(
                     imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                     contentDescription = "Phát / Tạm dừng",
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(dimens.playIconSize)
                 )
             }
-            IconButton(onClick = { onSeekRelative(10_000L) }, modifier = Modifier.size(46.dp)) {
-                Icon(Icons.Default.Forward10, contentDescription = "Tua 10s", tint = CarTextPrimary, modifier = Modifier.size(28.dp))
+            IconButton(onClick = { onSeekRelative(10_000L) }, modifier = Modifier.size(dimens.transportBtnSize)) {
+                Icon(Icons.Default.Forward10, contentDescription = "Tua 10s", tint = CarTextPrimary, modifier = Modifier.size(dimens.transportIconSize - 2.dp))
             }
-            IconButton(onClick = onNext, modifier = Modifier.size(46.dp)) {
-                Icon(Icons.Default.SkipNext, contentDescription = "Bài tiếp theo", tint = CarTextPrimary, modifier = Modifier.size(30.dp))
+            IconButton(onClick = onNext, modifier = Modifier.size(dimens.transportBtnSize)) {
+                Icon(Icons.Default.SkipNext, contentDescription = "Bài tiếp theo", tint = CarTextPrimary, modifier = Modifier.size(dimens.transportIconSize))
             }
         }
 
@@ -1153,6 +1167,7 @@ private fun CarCategoryChip(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val dimens = LocalCarDimens.current
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
@@ -1161,11 +1176,11 @@ private fun CarCategoryChip(
         Text(
             text = label,
             color = if (selected) Color.White else CarTextPrimary,
-            fontSize = 14.sp,
+            fontSize = dimens.chipFontSize,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
             softWrap = false,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+            modifier = Modifier.padding(horizontal = dimens.chipPadH, vertical = dimens.chipPadV)
         )
     }
 }
