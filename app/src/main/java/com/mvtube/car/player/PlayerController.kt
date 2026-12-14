@@ -68,6 +68,9 @@ class PlayerController(
     private val _exoPlayerFlow = MutableStateFlow<ExoPlayer?>(null)
     val exoPlayerFlow: StateFlow<ExoPlayer?> = _exoPlayerFlow.asStateFlow()
 
+    private val _surfaceAttachTick = MutableStateFlow(0)
+    val surfaceAttachTick: StateFlow<Int> = _surfaceAttachTick.asStateFlow()
+
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private var servicePlayer: ExoPlayer? = null
@@ -288,10 +291,17 @@ class PlayerController(
         )
     }
 
+    fun notifyForegroundSurfaceReady() {
+        _surfaceAttachTick.update { it + 1 }
+    }
+
     fun setAppInBackground(inBackground: Boolean) {
         if (isAppInBackground == inBackground) return
         isAppInBackground = inBackground
         applyVideoTrackState()
+        if (!inBackground) {
+            notifyForegroundSurfaceReady()
+        }
     }
 
     fun setFloatingWindowActive(active: Boolean) {
@@ -309,10 +319,8 @@ class PlayerController(
             promoteForegroundService()
         }
 
-        if (shouldDisableVideo) {
-            player.clearVideoSurface()
-        }
-
+        // Do NOT call clearVideoSurface() here — let PlayerView/TextureView manage its own surface
+        // so returning from background never leaves a black screen!
         player.trackSelectionParameters = player.trackSelectionParameters
             .buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, shouldDisableVideo)

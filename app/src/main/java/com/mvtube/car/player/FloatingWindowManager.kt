@@ -1,71 +1,58 @@
 package com.mvtube.car.player
 
-import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
-import android.os.IBinder
 import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.TextureView
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import com.mvtube.car.MVtubeApp
 import com.mvtube.car.MainActivity
 import kotlin.math.abs
 
 @OptIn(UnstableApi::class)
-class FloatingPlayerService : Service() {
+object FloatingWindowManager {
 
     private var windowManager: WindowManager? = null
     private var rootView: FrameLayout? = null
-    private var playerView: PlayerView? = null
+    private var textureView: TextureView? = null
     private var controlsOverlay: LinearLayout? = null
     private var playPauseBtn: ImageButton? = null
-    private var layoutParams: WindowManager.LayoutParams? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val hideControlsRunnable = Runnable {
         controlsOverlay?.visibility = View.GONE
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    val isShowing: Boolean get() = rootView != null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+    fun show(context: Context): Boolean {
+        val appContext = context.applicationContext
+        if (rootView != null) {
+            attachPlayerToTexture()
+            return true
         }
 
-        if (rootView == null) {
-            showFloatingWindow()
-        } else {
-            attachCurrentPlayer()
-        }
-        return START_NOT_STICKY
-    }
-
-    private fun showFloatingWindow() {
-        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         windowManager = wm
 
-        val density = resources.displayMetrics.density
-        val widthPx = (320 * density).toInt()
-        val heightPx = (180 * density).toInt()
+        val dm = appContext.resources.displayMetrics
+        val density = dm.density
+        val widthPx = (320 * density).toInt().coerceAtMost((dm.widthPixels * 0.45f).toInt())
+        val heightPx = (widthPx * 9 / 16)
         val marginPx = (16 * density).toInt()
-
-        val screenW = resources.displayMetrics.widthPixels
-        val screenH = resources.displayMetrics.heightPixels
 
         val params = WindowManager.LayoutParams(
             widthPx,
@@ -76,12 +63,11 @@ class FloatingPlayerService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (screenW - widthPx - marginPx).coerceAtLeast(0)
-            y = (screenH - heightPx - marginPx * 2).coerceAtLeast(0)
+            x = (dm.widthPixels - widthPx - marginPx).coerceAtLeast(0)
+            y = (dm.heightPixels - heightPx - marginPx * 2).coerceAtLeast(0)
         }
-        layoutParams = params
 
-        val container = FrameLayout(this).apply {
+        val container = FrameLayout(appContext).apply {
             background = GradientDrawable().apply {
                 setColor(Color.BLACK)
                 cornerRadius = 14 * density
@@ -90,20 +76,17 @@ class FloatingPlayerService : Service() {
             clipToOutline = true
         }
 
-        val pv = PlayerView(this).apply {
-            useController = false
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+        val tv = TextureView(appContext).apply {
             keepScreenOn = true
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         }
-        playerView = pv
-        container.addView(pv)
+        textureView = tv
+        container.addView(tv)
 
-        // Overlay control bar (tap video to show, auto-hides after 3s)
-        val controls = LinearLayout(this).apply {
+        val controls = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             setBackgroundColor(Color.parseColor("#99000000"))
@@ -115,11 +98,11 @@ class FloatingPlayerService : Service() {
         }
         controlsOverlay = controls
 
-        val btnSize = (48 * density).toInt()
+        val btnSize = (46 * density).toInt()
         val btnMargin = (10 * density).toInt()
 
         fun makeBtn(iconRes: Int, desc: String, onClick: () -> Unit): ImageButton {
-            return ImageButton(this).apply {
+            return ImageButton(appContext).apply {
                 setImageResource(iconRes)
                 contentDescription = desc
                 setColorFilter(Color.WHITE)
@@ -141,11 +124,11 @@ class FloatingPlayerService : Service() {
             android.R.drawable.ic_menu_crop,
             "Phóng to"
         ) {
-            val openApp = Intent(this, MainActivity::class.java).apply {
+            hide()
+            val openApp = Intent(appContext, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             }
-            startActivity(openApp)
-            stopSelf()
+            appContext.startActivity(openApp)
         }
 
         val toggleBtn = makeBtn(
@@ -161,7 +144,7 @@ class FloatingPlayerService : Service() {
             android.R.drawable.ic_menu_close_clear_cancel,
             "Đóng cửa sổ nhỏ"
         ) {
-            stopSelf()
+            hide()
         }
 
         controls.addView(expandBtn)
@@ -169,7 +152,7 @@ class FloatingPlayerService : Service() {
         controls.addView(closeBtn)
         container.addView(controls)
 
-        // Drag to move + tap to toggle controls
+        // Smooth drag-to-move + tap-to-toggle controls
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
@@ -213,20 +196,45 @@ class FloatingPlayerService : Service() {
             }
         }
 
-        rootView = container
-        MVtubeApp.instance.playerController.setFloatingWindowActive(true)
-        attachCurrentPlayer()
-
-        runCatching {
+        return runCatching {
             wm.addView(container, params)
-        }.onFailure {
-            stopSelf()
-        }
+            rootView = container
+            MVtubeApp.instance.playerController.setFloatingWindowActive(true)
+            attachPlayerToTexture()
+            true
+        }.onFailure { err ->
+            textureView = null
+            controlsOverlay = null
+            playPauseBtn = null
+            Toast.makeText(
+                appContext,
+                "Không mở được cửa sổ nhỏ: ${err.localizedMessage ?: "Thiếu quyền hiển thị"}",
+                Toast.LENGTH_LONG
+            ).show()
+        }.getOrDefault(false)
     }
 
-    private fun attachCurrentPlayer() {
+    fun hide() {
+        mainHandler.removeCallbacks(hideControlsRunnable)
         val player = MVtubeApp.instance.playerController.exoPlayerFlow.value
-        playerView?.player = player
+        textureView?.let { tv ->
+            runCatching { player?.clearVideoTextureView(tv) }
+        }
+        rootView?.let { view ->
+            runCatching { windowManager?.removeView(view) }
+        }
+        rootView = null
+        textureView = null
+        controlsOverlay = null
+        playPauseBtn = null
+        MVtubeApp.instance.playerController.setFloatingWindowActive(false)
+        MVtubeApp.instance.playerController.notifyForegroundSurfaceReady()
+    }
+
+    private fun attachPlayerToTexture() {
+        val tv = textureView ?: return
+        val player = MVtubeApp.instance.playerController.exoPlayerFlow.value ?: return
+        player.setVideoTextureView(tv)
         updatePlayPauseIcon()
     }
 
@@ -252,30 +260,5 @@ class FloatingPlayerService : Service() {
     private fun scheduleHideControls() {
         mainHandler.removeCallbacks(hideControlsRunnable)
         mainHandler.postDelayed(hideControlsRunnable, 3_000L)
-    }
-
-    override fun onDestroy() {
-        mainHandler.removeCallbacks(hideControlsRunnable)
-        playerView?.player = null
-        rootView?.let { view ->
-            runCatching { windowManager?.removeView(view) }
-        }
-        rootView = null
-        playerView = null
-        controlsOverlay = null
-        MVtubeApp.instance.playerController.setFloatingWindowActive(false)
-        super.onDestroy()
-    }
-
-    companion object {
-        private const val ACTION_STOP = "com.mvtube.car.FLOATING_STOP"
-
-        fun start(context: Context) {
-            context.startService(Intent(context, FloatingPlayerService::class.java))
-        }
-
-        fun stop(context: Context) {
-            context.stopService(Intent(context, FloatingPlayerService::class.java))
-        }
     }
 }

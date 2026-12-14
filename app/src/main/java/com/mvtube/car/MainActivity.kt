@@ -26,7 +26,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.mvtube.car.player.FloatingPlayerService
+import com.mvtube.car.player.FloatingWindowManager
 import com.mvtube.car.ui.CarAppScreen
 import com.mvtube.car.ui.MainViewModel
 import com.mvtube.car.ui.theme.MVtubeTheme
@@ -85,12 +85,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        FloatingPlayerService.stop(this)
+        FloatingWindowManager.hide()
         viewModel.playerController.setAppInBackground(false)
     }
 
     override fun onResume() {
         super.onResume()
+        viewModel.playerController.notifyForegroundSurfaceReady()
         viewModel.checkAppUpdateIfStale()
     }
 
@@ -182,10 +183,10 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        // Launch draggable floating video window on top of Vietmap / Google Maps / all apps
-        viewModel.playerController.setFloatingWindowActive(true)
-        FloatingPlayerService.start(this)
-        moveTaskToBack(true)
+        // Open TextureView floating window synchronously BEFORE moving activity to background
+        if (FloatingWindowManager.show(this)) {
+            moveTaskToBack(true)
+        }
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

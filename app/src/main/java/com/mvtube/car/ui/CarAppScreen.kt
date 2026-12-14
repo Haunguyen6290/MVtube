@@ -143,6 +143,7 @@ fun CarAppScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val playerState by viewModel.playerController.uiState.collectAsStateWithLifecycle()
     val exoPlayer by viewModel.playerController.exoPlayerFlow.collectAsStateWithLifecycle()
+    val surfaceAttachTick by viewModel.playerController.surfaceAttachTick.collectAsStateWithLifecycle()
     val favorites by viewModel.favoriteVideos.collectAsStateWithLifecycle()
     val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
     val history by viewModel.historyVideos.collectAsStateWithLifecycle()
@@ -165,6 +166,7 @@ fun CarAppScreen(
         FullscreenPlayerView(
             playerState = playerState,
             exoPlayer = exoPlayer,
+            surfaceAttachTick = surfaceAttachTick,
             onExitFullscreen = { onSetFullscreen(false) },
             onTogglePlayPause = viewModel.playerController::togglePlayPause,
             onSeekTo = viewModel.playerController::seekTo,
@@ -247,6 +249,7 @@ fun CarAppScreen(
                         CarTab.PLAYER -> PlayerContent(
                             playerState = playerState,
                             exoPlayer = exoPlayer,
+                            surfaceAttachTick = surfaceAttachTick,
                             isFavorite = playerState.currentVideo?.id in favoriteIds,
                             onTogglePlayPause = viewModel.playerController::togglePlayPause,
                             onSeekTo = viewModel.playerController::seekTo,
@@ -833,6 +836,7 @@ private fun VideoCard(
 private fun PlayerContent(
     playerState: PlayerUiState,
     exoPlayer: ExoPlayer?,
+    surfaceAttachTick: Int,
     isFavorite: Boolean,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
@@ -871,6 +875,7 @@ private fun PlayerContent(
                         .fillMaxHeight(),
                     playerState = playerState,
                     exoPlayer = exoPlayer,
+                    surfaceAttachTick = surfaceAttachTick,
                     isFavorite = isFavorite,
                     onTogglePlayPause = onTogglePlayPause,
                     onSeekTo = onSeekTo,
@@ -898,6 +903,7 @@ private fun PlayerContent(
                 modifier = Modifier.fillMaxSize(),
                 playerState = playerState,
                 exoPlayer = exoPlayer,
+                surfaceAttachTick = surfaceAttachTick,
                 isFavorite = isFavorite,
                 onTogglePlayPause = onTogglePlayPause,
                 onSeekTo = onSeekTo,
@@ -920,6 +926,7 @@ private fun PlayerMainColumn(
     modifier: Modifier,
     playerState: PlayerUiState,
     exoPlayer: ExoPlayer?,
+    surfaceAttachTick: Int,
     isFavorite: Boolean,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
@@ -959,12 +966,15 @@ private fun PlayerMainColumn(
                             useController = false
                             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                             keepScreenOn = true
+                            tag = surfaceAttachTick
                             player = exoPlayer
                         }
                     },
                     update = { view ->
-                        if (view.player !== exoPlayer) {
+                        if (view.player !== exoPlayer || view.tag != surfaceAttachTick) {
+                            view.player = null
                             view.player = exoPlayer
+                            view.tag = surfaceAttachTick
                         }
                     },
                     onRelease = { view ->
@@ -1403,6 +1413,7 @@ private fun MiniPlayerBar(
 private fun FullscreenPlayerView(
     playerState: PlayerUiState,
     exoPlayer: ExoPlayer?,
+    surfaceAttachTick: Int,
     onExitFullscreen: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
