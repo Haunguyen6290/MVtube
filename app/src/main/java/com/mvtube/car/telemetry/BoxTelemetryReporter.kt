@@ -64,19 +64,21 @@ object BoxTelemetryReporter {
 
     private fun sendUpsert(payload: JSONObject, apiKey: String): Boolean {
         return runCatching {
-            val url = "${BuildConfig.SUPABASE_URL}/boxes?on_conflict=android_id"
+            val url = "${BuildConfig.SUPABASE_URL}/rpc/report_mvtube_box"
+            val rpcBody = JSONObject().apply {
+                put("p_payload", payload)
+            }
             val request = Request.Builder()
                 .url(url)
-                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .post(rpcBody.toString().toRequestBody(JSON_MEDIA_TYPE))
                 .header("apikey", apiKey)
                 .header("Authorization", "Bearer $apiKey")
                 .header("Content-Type", "application/json")
-                .header("Prefer", "resolution=merge-duplicates")
                 .build()
 
             OkHttpDownloader.sharedOkHttpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    Log.w(TAG, "Upsert HTTP ${response.code}: ${response.body?.string()}")
+                    Log.w(TAG, "RPC report_mvtube_box HTTP ${response.code}: ${response.body?.string()}")
                 }
                 response.isSuccessful
             }

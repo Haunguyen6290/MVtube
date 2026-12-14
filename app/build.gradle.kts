@@ -25,8 +25,8 @@ android {
         applicationId = "com.mvtube.car"
         minSdk = 28
         targetSdk = 34
-        versionCode = 12
-        versionName = "1.3.8"
+        versionCode = 13
+        versionName = "1.3.9"
 
         buildConfigField("String", "SUPABASE_URL", "\"https://kibxnlhgdprkevqnbtfy.supabase.co/rest/v1\"")
         buildConfigField("String", "SUPABASE_KEY", "\"$supabaseKey\"")
