@@ -18,13 +18,14 @@ val supabaseKey: String = localProps.getProperty("supabase.key")?.takeIf { it.is
     ?: ""
 val keystorePassword: String = localProps.getProperty("keystore.password")?.takeIf { it.isNotBlank() }
     ?: System.getenv("KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
-    ?: "mvtube2026"
+    ?: ""
 val keystoreAlias: String = localProps.getProperty("keystore.alias")?.takeIf { it.isNotBlank() }
     ?: System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() }
     ?: "mvtube"
 val keystoreKeyPassword: String = localProps.getProperty("keystore.keyPassword")?.takeIf { it.isNotBlank() }
     ?: System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() }
-    ?: "mvtube2026"
+    ?: keystorePassword
+val hasReleaseKeystore: Boolean = file("keystore/mvtube.jks").exists() && keystorePassword.isNotBlank()
 
 android {
     namespace = "com.mvtube.car"
@@ -34,8 +35,8 @@ android {
         applicationId = "com.mvtube.car"
         minSdk = 28
         targetSdk = 34
-        versionCode = 14
-        versionName = "1.4.0"
+        versionCode = 15
+        versionName = "1.4.1"
 
         buildConfigField("String", "SUPABASE_URL", "\"https://kibxnlhgdprkevqnbtfy.supabase.co/rest/v1\"")
         buildConfigField("String", "SUPABASE_KEY", "\"$supabaseKey\"")
@@ -57,7 +58,9 @@ android {
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("mvtube")
+            if (hasReleaseKeystore) {
+                signingConfig = signingConfigs.getByName("mvtube")
+            }
         }
         release {
             signingConfig = signingConfigs.getByName("mvtube")

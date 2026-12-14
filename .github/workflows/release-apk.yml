@@ -63,11 +63,18 @@ jobs:
       - name: Restore signing keystore from Secret
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            mkdir -p app/keystore
-            echo "$KEYSTORE_BASE64" | base64 -d > app/keystore/mvtube.jks
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "Error: Missing GitHub Secret KEYSTORE_BASE64"
+            exit 1
           fi
+          if [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "Error: Missing GitHub Secret KEYSTORE_PASSWORD"
+            exit 1
+          fi
+          mkdir -p app/keystore
+          echo "$KEYSTORE_BASE64" | base64 -d > app/keystore/mvtube.jks
 
       - name: Run unit tests & build APK
         env:
@@ -76,6 +83,13 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
+
+      - name: Archive R8 ProGuard mapping (private CI artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: r8-mapping-${{ steps.ver.outputs.tag }}
+          path: app/build/outputs/mapping/release/mapping.txt
+          retention-days: 90
 
       - name: Prepare APK file
         run: |

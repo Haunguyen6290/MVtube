@@ -50,6 +50,9 @@ object BoxTelemetryReporter {
     private val _isCheckingAccess = MutableStateFlow(false)
     val isCheckingAccess: StateFlow<Boolean> = _isCheckingAccess.asStateFlow()
 
+    private val _accessCheckError = MutableStateFlow<String?>(null)
+    val accessCheckError: StateFlow<String?> = _accessCheckError.asStateFlow()
+
     private var lastReportMillis: Long = 0L
 
     fun init(context: Context) {
@@ -70,9 +73,10 @@ object BoxTelemetryReporter {
             Log.w(TAG, "supabase.key is empty; skipping box telemetry.")
             return
         }
+        if (!_isCheckingAccess.compareAndSet(false, true)) return
 
         val appContext = context.applicationContext
-        _isCheckingAccess.value = true
+        _accessCheckError.value = null
         scope.launch {
             try {
                 val payload = runCatching { buildPayload(appContext) }.getOrNull() ?: return@launch
@@ -85,11 +89,13 @@ object BoxTelemetryReporter {
                     val allowed = sendUpsertAndCheckAccess(payload, apiKey)
                     if (allowed != null) {
                         lastReportMillis = System.currentTimeMillis()
+                        _accessCheckError.value = null
                         updateSuspendedState(appContext, suspended = !allowed)
                         Log.i(TAG, "Box telemetry synced (allowed=$allowed).")
                         return@launch
                     }
                 }
+                _accessCheckError.value = "Không kết nối được máy chủ. Vui lòng kiểm tra mạng."
                 Log.w(TAG, "Box telemetry failed after 3 attempts.")
             } finally {
                 _isCheckingAccess.value = false
@@ -107,7 +113,7 @@ object BoxTelemetryReporter {
             withContext(Dispatchers.Main.immediate) {
                 runCatching {
                     FloatingWindowManager.hide()
-                    MVtubeApp.instance.playerController.pause()
+                    MVtubeApp.instance.playerController.stopForSuspension()
                 }
             }
         }

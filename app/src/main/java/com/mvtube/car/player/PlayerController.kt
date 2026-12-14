@@ -28,6 +28,7 @@ import com.mvtube.car.data.local.MVtubeDao
 import com.mvtube.car.data.model.QualityOption
 import com.mvtube.car.data.model.StreamDetails
 import com.mvtube.car.data.model.VideoItem
+import com.mvtube.car.telemetry.BoxTelemetryReporter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -120,7 +121,7 @@ class PlayerController(
             )
             if (current != null && isNetworkOrExpired && !hasRetriedExpiredStream) {
                 hasRetriedExpiredStream = true
-                val resumePos = _positionMsFlow.value.coerceAtLeast(0L)
+                val resumePos = if (current.isLive) 0L else _positionMsFlow.value.coerceAtLeast(0L)
                 reloadCurrentStreamAt(current, resumePos)
                 return
             }
@@ -203,7 +204,25 @@ class PlayerController(
         }
     }
 
+    fun stopForSuspension() {
+        loadJob?.cancel()
+        pendingPlayback = null
+        servicePlayer?.let { p ->
+            p.playWhenReady = false
+            p.stop()
+            p.clearMediaItems()
+        }
+        _uiState.update {
+            it.copy(
+                isPlaying = false,
+                isLoadingStream = false,
+                isBuffering = false
+            )
+        }
+    }
+
     fun playVideo(video: VideoItem, addToBackStack: Boolean = true) {
+        if (BoxTelemetryReporter.isSuspended.value) return
         ensureServiceConnected()
 
         val previous = _uiState.value.currentVideo
@@ -272,6 +291,7 @@ class PlayerController(
     }
 
     fun togglePlayPause() {
+        if (BoxTelemetryReporter.isSuspended.value) return
         val player = servicePlayer ?: return
         if (player.isPlaying) {
             player.pause()
@@ -285,6 +305,7 @@ class PlayerController(
     }
 
     fun resume() {
+        if (BoxTelemetryReporter.isSuspended.value) return
         servicePlayer?.play()
     }
 
@@ -301,11 +322,13 @@ class PlayerController(
     }
 
     fun playNext() {
+        if (BoxTelemetryReporter.isSuspended.value) return
         val next = _uiState.value.upNextQueue.firstOrNull() ?: return
         playVideo(next, addToBackStack = true)
     }
 
     fun playPrevious() {
+        if (BoxTelemetryReporter.isSuspended.value) return
         val player = servicePlayer
         if (player != null && player.currentPosition > 5_000L) {
             player.seekTo(0L)
@@ -374,7 +397,7 @@ class PlayerController(
     ) {
         val action = {
             val player = servicePlayer
-            if (player != null) {
+            if (player != null && !BoxTelemetryReporter.isSuspended.value) {
                 player.trackSelectionParameters = player.trackSelectionParameters
                     .buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly)

@@ -155,6 +155,7 @@ fun CarAppScreen(
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val isBoxSuspended by BoxTelemetryReporter.isSuspended.collectAsStateWithLifecycle()
     val isCheckingAccess by BoxTelemetryReporter.isCheckingAccess.collectAsStateWithLifecycle()
+    val accessCheckError by BoxTelemetryReporter.accessCheckError.collectAsStateWithLifecycle()
 
     if (isBoxSuspended) {
         val context = androidx.compose.ui.platform.LocalContext.current
@@ -197,6 +198,14 @@ fun CarAppScreen(
                     fontSize = 16.sp,
                     textAlign = TextAlign.Center
                 )
+                if (!accessCheckError.isNullOrBlank()) {
+                    Text(
+                        text = accessCheckError!!,
+                        color = Color(0xFFFF8080),
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
                 Button(
                     enabled = !isCheckingAccess,
                     onClick = { BoxTelemetryReporter.reportAsync(context) },

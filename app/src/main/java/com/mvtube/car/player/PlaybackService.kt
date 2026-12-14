@@ -17,6 +17,7 @@ import androidx.media3.session.MediaSession
 import com.mvtube.car.MVtubeApp
 import com.mvtube.car.MainActivity
 import com.mvtube.car.data.extractor.OkHttpDownloader
+import com.mvtube.car.telemetry.BoxTelemetryReporter
 
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaLibraryService() {
@@ -77,19 +78,33 @@ class PlaybackService : MediaLibraryService() {
                 }
             }
 
+            override fun play() {
+                if (BoxTelemetryReporter.isSuspended.value) return
+                super.play()
+            }
+
+            override fun setPlayWhenReady(playWhenReady: Boolean) {
+                if (playWhenReady && BoxTelemetryReporter.isSuspended.value) return
+                super.setPlayWhenReady(playWhenReady)
+            }
+
             override fun seekToNext() {
+                if (BoxTelemetryReporter.isSuspended.value) return
                 MVtubeApp.instance.playerController.playNext()
             }
 
             override fun seekToNextMediaItem() {
+                if (BoxTelemetryReporter.isSuspended.value) return
                 MVtubeApp.instance.playerController.playNext()
             }
 
             override fun seekToPrevious() {
+                if (BoxTelemetryReporter.isSuspended.value) return
                 MVtubeApp.instance.playerController.playPrevious()
             }
 
             override fun seekToPreviousMediaItem() {
+                if (BoxTelemetryReporter.isSuspended.value) return
                 MVtubeApp.instance.playerController.playPrevious()
             }
         }

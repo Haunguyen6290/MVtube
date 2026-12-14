@@ -139,6 +139,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun triggerVoiceRecognition() {
+        if (BoxTelemetryReporter.isSuspended.value) return
         val granted = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.RECORD_AUDIO
@@ -191,7 +192,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent == null) return
+        if (intent == null || BoxTelemetryReporter.isSuspended.value) return
 
         when (intent.action) {
             ACTION_VOICE_SEARCH -> {

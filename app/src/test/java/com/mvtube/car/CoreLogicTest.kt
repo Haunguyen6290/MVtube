@@ -13,10 +13,11 @@ import org.junit.Test
 class CoreLogicTest {
 
     @Test
-    fun `extractVideoId supports watch, short, shorts, and live urls`() {
+    fun `extractVideoId supports watch, short, shorts, live, and query params ending in v`() {
         assertEquals("dQw4w9WgXcQ", YouTubeRepository.extractVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=10"))
         assertEquals("abc123XYZ", YouTubeRepository.extractVideoId("https://youtu.be/abc123XYZ?si=test"))
-        assertEquals("shortId99", YouTubeRepository.extractVideoId("https://www.youtube.com/shorts/shortId99?feature=share"))
+        assertEquals("abc123XYZ", YouTubeRepository.extractVideoId("https://youtu.be/abc123XYZ?nav=1"))
+        assertEquals("shortId99", YouTubeRepository.extractVideoId("https://www.youtube.com/shorts/shortId99?prev=1"))
         assertEquals("liveId88", YouTubeRepository.extractVideoId("https://www.youtube.com/live/liveId88"))
     }
 

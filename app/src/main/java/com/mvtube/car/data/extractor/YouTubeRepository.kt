@@ -169,10 +169,11 @@ class YouTubeRepository {
     }
 
     companion object {
+        private val WATCH_V_REGEX = Regex("[?&]v=([^&#]+)")
+
         fun extractVideoId(url: String): String {
-            val vIndex = url.indexOf("v=")
-            if (vIndex >= 0) {
-                return url.substring(vIndex + 2).takeWhile { it != '&' && it != '#' }
+            WATCH_V_REGEX.find(url)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let {
+                return it
             }
             val prefixes = listOf("youtu.be/", "/shorts/", "/live/", "/embed/")
             for (prefix in prefixes) {
