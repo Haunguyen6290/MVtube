@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -99,7 +100,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -261,6 +265,8 @@ fun CarAppScreen(
         val carDimens = remember(maxWidth, maxHeight) {
             computeCarDimens(maxWidth, maxHeight)
         }
+        val focusManager = LocalFocusManager.current
+        val keyboardController = LocalSoftwareKeyboardController.current
         CompositionLocalProvider(LocalCarDimens provides carDimens) {
         Row(modifier = Modifier.fillMaxSize()) {
             // Left Car Navigation Rail
@@ -270,11 +276,21 @@ fun CarAppScreen(
                 isListening = voiceState.isListening,
                 isCheckingUpdate = updateState.isChecking,
                 onSelectTab = { tab ->
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
                     if (isFullscreen) onSetFullscreen(false)
                     viewModel.selectTab(tab)
                 },
-                onVoiceClick = onVoiceClick,
-                onHideToBackground = onHideToBackground,
+                onVoiceClick = {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    onVoiceClick()
+                },
+                onHideToBackground = {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    onHideToBackground()
+                },
                 onCheckUpdate = { viewModel.checkAppUpdate(manual = true) }
             )
 
@@ -691,11 +707,20 @@ private fun SearchContent(
     onVideoClick: (VideoItem) -> Unit
 ) {
     val dimens = LocalCarDimens.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val hideKeyboard = {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
     val quickTags = listOf("Nhạc Bolero", "Remix lái xe", "Sơn Tùng", "Lệ Quyên", "Lofi chill", "Karaoke")
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { hideKeyboard() })
+            }
             .padding(horizontal = dimens.contentPaddingH, vertical = dimens.contentPaddingV)
     ) {
         Row(
@@ -720,7 +745,12 @@ private fun SearchContent(
                     }
                 },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearch(uiState.searchQuery) }),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        hideKeyboard()
+                        onSearch(uiState.searchQuery)
+                    }
+                ),
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = CarAccentRed,
@@ -733,7 +763,10 @@ private fun SearchContent(
             )
 
             Button(
-                onClick = { onSearch(uiState.searchQuery) },
+                onClick = {
+                    hideKeyboard()
+                    onSearch(uiState.searchQuery)
+                },
                 modifier = Modifier.height(54.dp),
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = CarAccentRed)
@@ -742,7 +775,10 @@ private fun SearchContent(
             }
 
             FilledIconButton(
-                onClick = onVoiceClick,
+                onClick = {
+                    hideKeyboard()
+                    onVoiceClick()
+                },
                 modifier = Modifier.size(54.dp),
                 shape = RoundedCornerShape(14.dp),
                 colors = IconButtonDefaults.filledIconButtonColors(
@@ -761,7 +797,10 @@ private fun SearchContent(
                 CarCategoryChip(
                     label = tag,
                     selected = false,
-                    onClick = { onSearch(tag) }
+                    onClick = {
+                        hideKeyboard()
+                        onSearch(tag)
+                    }
                 )
             }
         }
@@ -770,9 +809,21 @@ private fun SearchContent(
 
         when {
             uiState.isSearching -> LoadingBox()
-            uiState.searchError != null -> ErrorBox(uiState.searchError, onRetry = { onSearch(uiState.searchQuery) })
+            uiState.searchError != null -> ErrorBox(
+                uiState.searchError,
+                onRetry = {
+                    hideKeyboard()
+                    onSearch(uiState.searchQuery)
+                }
+            )
             uiState.searchResults.isEmpty() -> Spacer(modifier = Modifier.fillMaxSize())
-            else -> VideoGrid(videos = uiState.searchResults, onVideoClick = onVideoClick)
+            else -> VideoGrid(
+                videos = uiState.searchResults,
+                onVideoClick = { video ->
+                    hideKeyboard()
+                    onVideoClick(video)
+                }
+            )
         }
     }
 }
