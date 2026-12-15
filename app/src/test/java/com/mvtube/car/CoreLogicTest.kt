@@ -1,9 +1,11 @@
 package com.mvtube.car
 
+import androidx.media3.common.C
 import com.mvtube.car.data.extractor.YouTubeRepository
 import com.mvtube.car.data.model.QualityOption
 import com.mvtube.car.data.model.StreamDetails
 import com.mvtube.car.data.model.VideoItem
+import com.mvtube.car.player.YouTubeChunkedDataSource
 import com.mvtube.car.updater.AppUpdater
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,5 +56,17 @@ class CoreLogicTest {
         )
         assertEquals(360, details.bestQualityFor(360)?.height)
         assertEquals(720, details.bestQualityFor(720)?.height)
+    }
+
+    @Test
+    fun `YouTubeChunkedDataSource detects chunkable googlevideo streams and parses Content-Range`() {
+        val ytUrl = "https://rr3---sn-i3b7kn7d.googlevideo.com/videoplayback?expire=123&itag=18"
+        val hlsUrl = "https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/123/index.m3u8"
+        assertTrue(YouTubeChunkedDataSource.isChunkableYouTubeStream(ytUrl, C.LENGTH_UNSET.toLong()))
+        assertFalse(YouTubeChunkedDataSource.isChunkableYouTubeStream(ytUrl, 1024L))
+        assertFalse(YouTubeChunkedDataSource.isChunkableYouTubeStream(hlsUrl, C.LENGTH_UNSET.toLong()))
+
+        assertEquals(15432100L, YouTubeChunkedDataSource.parseTotalLengthFromContentRange("bytes 0-2097151/15432100"))
+        assertEquals(null, YouTubeChunkedDataSource.parseTotalLengthFromContentRange("bytes 0-2097151/*"))
     }
 }

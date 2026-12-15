@@ -90,8 +90,9 @@ class PlayerController(
     private var hasRetriedExpiredStream = false
 
     private val dataSourceFactory by lazy {
-        OkHttpDataSource.Factory(OkHttpDownloader.sharedOkHttpClient)
+        val okHttpFactory = OkHttpDataSource.Factory(OkHttpDownloader.sharedOkHttpClient)
             .setUserAgent(OkHttpDownloader.USER_AGENT)
+        YouTubeChunkedDataSource.Factory(okHttpFactory)
     }
 
     private val playerListener = object : Player.Listener {

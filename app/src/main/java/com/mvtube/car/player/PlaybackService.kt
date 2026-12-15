@@ -28,8 +28,9 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
 
-        val dataSourceFactory = OkHttpDataSource.Factory(OkHttpDownloader.sharedOkHttpClient)
+        val okHttpFactory = OkHttpDataSource.Factory(OkHttpDownloader.sharedOkHttpClient)
             .setUserAgent(OkHttpDownloader.USER_AGENT)
+        val dataSourceFactory = YouTubeChunkedDataSource.Factory(okHttpFactory)
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -38,10 +39,10 @@ class PlaybackService : MediaLibraryService() {
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 50_000,
-                /* bufferForPlaybackMs = */ 1_500,
-                /* bufferForPlaybackAfterRebufferMs = */ 3_000
+                /* minBufferMs = */ 20_000,
+                /* maxBufferMs = */ 60_000,
+                /* bufferForPlaybackMs = */ 2_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 3_500
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
