@@ -254,6 +254,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .onFailure { err ->
                     _uiState.update {
                         it.copy(
+                            activeTab = if (autoPlayFirst) CarTab.SEARCH else it.activeTab,
                             isSearching = false,
                             searchError = "Lỗi tìm kiếm: ${err.localizedMessage ?: "Kiểm tra mạng"}"
                         )

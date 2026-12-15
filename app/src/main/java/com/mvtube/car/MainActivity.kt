@@ -45,6 +45,12 @@ class MainActivity : ComponentActivity() {
     ) { granted ->
         if (granted) {
             voiceManager.startListening()
+        } else {
+            Toast.makeText(
+                this,
+                "MVtube cần quyền Micro để nhận lệnh giọng nói. Hãy bật trong Cài đặt ứng dụng.",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 

@@ -101,7 +101,7 @@ object FloatingWindowManager {
         }
         controlsOverlay = controls
 
-        val btnSize = (46 * density).toInt()
+        val btnSize = (48 * density).toInt()
         val btnMargin = (10 * density).toInt()
 
         fun makeBtn(iconRes: Int, desc: String, onClick: () -> Unit): ImageButton {
@@ -124,7 +124,7 @@ object FloatingWindowManager {
         }
 
         val expandBtn = makeBtn(
-            android.R.drawable.ic_menu_crop,
+            android.R.drawable.ic_menu_zoom,
             "Phóng to"
         ) {
             hide()

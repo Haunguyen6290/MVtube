@@ -126,7 +126,7 @@ object AppUpdater {
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${context.packageName}")
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(settingsIntent)
+            runCatching { context.startActivity(settingsIntent) }
             return false
         }
 
@@ -141,8 +141,7 @@ object AppUpdater {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(installIntent)
-        return true
+        return runCatching { context.startActivity(installIntent) }.isSuccess
     }
 
     internal fun isNewerVersion(remote: String, current: String): Boolean {

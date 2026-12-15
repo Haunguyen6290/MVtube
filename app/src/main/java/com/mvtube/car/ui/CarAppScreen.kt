@@ -26,7 +26,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -232,12 +234,25 @@ fun CarAppScreen(
         return
     }
 
+    val hasVoiceOverlay = voiceState.isListening || !voiceState.statusMessage.isNullOrBlank()
     val showFullscreen = isFullscreen &&
         uiState.activeTab == CarTab.PLAYER &&
         playerState.currentVideo != null
 
-    BackHandler(enabled = showFullscreen) {
+    val onRetryCurrentStream: () -> Unit = {
+        playerState.currentVideo?.let { video ->
+            viewModel.playerController.playVideo(video, addToBackStack = false)
+        }
+    }
+
+    BackHandler(enabled = hasVoiceOverlay) {
+        onCancelVoice()
+    }
+    BackHandler(enabled = !hasVoiceOverlay && showFullscreen) {
         onSetFullscreen(false)
+    }
+    BackHandler(enabled = !hasVoiceOverlay && !showFullscreen && uiState.activeTab != CarTab.HOME) {
+        viewModel.selectTab(CarTab.HOME)
     }
 
     if (showFullscreen) {
@@ -251,7 +266,8 @@ fun CarAppScreen(
             onSeekTo = viewModel.playerController::seekTo,
             onSeekRelative = viewModel.playerController::seekRelative,
             onNext = viewModel.playerController::playNext,
-            onPrevious = viewModel.playerController::playPrevious
+            onPrevious = viewModel.playerController::playPrevious,
+            onRetryStream = onRetryCurrentStream
         )
         return
     }
@@ -355,7 +371,8 @@ fun CarAppScreen(
                             },
                             onEnterFullscreen = { onSetFullscreen(true) },
                             onEnterPip = onEnterPip,
-                            onSelectUpNext = viewModel::playVideo
+                            onSelectUpNext = viewModel::playVideo,
+                            onRetryStream = onRetryCurrentStream
                         )
                     }
                 }
@@ -364,7 +381,11 @@ fun CarAppScreen(
                 if (uiState.activeTab != CarTab.PLAYER && playerState.currentVideo != null) {
                     MiniPlayerBar(
                         playerState = playerState,
-                        onOpenPlayer = { viewModel.selectTab(CarTab.PLAYER) },
+                        onOpenPlayer = {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            viewModel.selectTab(CarTab.PLAYER)
+                        },
                         onTogglePlayPause = viewModel.playerController::togglePlayPause,
                         onNext = viewModel.playerController::playNext
                     )
@@ -836,10 +857,13 @@ private fun CollectionContent(
     onVideoClick: (VideoItem) -> Unit,
     onClearAll: (() -> Unit)?
 ) {
+    val dimens = LocalCarDimens.current
+    var showConfirmClear by remember { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = dimens.contentPaddingH, vertical = dimens.contentPaddingV)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -853,12 +877,37 @@ private fun CollectionContent(
                 fontWeight = FontWeight.Bold
             )
             if (onClearAll != null) {
-                TextButton(onClick = onClearAll) {
+                TextButton(onClick = { showConfirmClear = true }) {
                     Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = CarAccentRed)
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Xóa tất cả", color = CarAccentRed, fontSize = 15.sp)
                 }
             }
+        }
+
+        if (showConfirmClear && onClearAll != null) {
+            AlertDialog(
+                onDismissRequest = { showConfirmClear = false },
+                containerColor = CarSurface,
+                title = { Text("Xóa toàn bộ lịch sử?", color = CarTextPrimary, fontWeight = FontWeight.Bold) },
+                text = { Text("Thao tác này sẽ xóa toàn bộ danh sách đã nghe gần đây.", color = CarTextSecondary) },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showConfirmClear = false
+                            onClearAll()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = CarAccentRed)
+                    ) {
+                        Text("Xóa", fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showConfirmClear = false }) {
+                        Text("Hủy", color = CarTextSecondary)
+                    }
+                }
+            )
         }
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -976,7 +1025,8 @@ private fun PlayerContent(
     onToggleFavorite: () -> Unit,
     onEnterFullscreen: () -> Unit,
     onEnterPip: () -> Unit,
-    onSelectUpNext: (VideoItem) -> Unit
+    onSelectUpNext: (VideoItem) -> Unit,
+    onRetryStream: () -> Unit
 ) {
     val current = playerState.currentVideo
     if (current == null) {
@@ -1015,7 +1065,8 @@ private fun PlayerContent(
                     onSelectQuality = onSelectQuality,
                     onToggleFavorite = onToggleFavorite,
                     onEnterFullscreen = onEnterFullscreen,
-                    onEnterPip = onEnterPip
+                    onEnterPip = onEnterPip,
+                    onRetryStream = onRetryStream
                 )
 
                 UpNextSidebar(
@@ -1044,7 +1095,8 @@ private fun PlayerContent(
                 onSelectQuality = onSelectQuality,
                 onToggleFavorite = onToggleFavorite,
                 onEnterFullscreen = onEnterFullscreen,
-                onEnterPip = onEnterPip
+                onEnterPip = onEnterPip,
+                onRetryStream = onRetryStream
             )
         }
     }
@@ -1068,7 +1120,8 @@ private fun PlayerMainColumn(
     onSelectQuality: (QualityOption) -> Unit,
     onToggleFavorite: () -> Unit,
     onEnterFullscreen: () -> Unit,
-    onEnterPip: () -> Unit
+    onEnterPip: () -> Unit,
+    onRetryStream: () -> Unit
 ) {
     val current = playerState.currentVideo ?: return
     var showQualityMenu by remember { mutableStateOf(false) }
@@ -1121,7 +1174,7 @@ private fun PlayerMainColumn(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(12.dp)
-                        .size(46.dp),
+                        .size(48.dp),
                     shape = RoundedCornerShape(12.dp),
                     colors = IconButtonDefaults.filledIconButtonColors(
                         containerColor = Color.Black.copy(alpha = 0.65f),
@@ -1138,16 +1191,29 @@ private fun PlayerMainColumn(
 
             if (!playerState.errorMessage.isNullOrBlank()) {
                 Surface(
-                    color = Color.Black.copy(alpha = 0.85f),
-                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Black.copy(alpha = 0.88f),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.padding(16.dp)
                 ) {
-                    Text(
-                        text = playerState.errorMessage,
-                        color = Color(0xFFFF8080),
-                        modifier = Modifier.padding(14.dp),
-                        fontSize = 15.sp
-                    )
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = playerState.errorMessage,
+                            color = Color(0xFFFF8080),
+                            fontSize = 15.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Button(
+                            onClick = onRetryStream,
+                            colors = ButtonDefaults.buttonColors(containerColor = CarAccentRed),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Thử lại", fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
         }
@@ -1183,6 +1249,9 @@ private fun PlayerMainColumn(
         )
 
         // Large Car Transport Controls
+        val canSeek = !current.isLive
+        val hasNext = playerState.upNextQueue.isNotEmpty()
+        val disabledTint = CarTextSecondary.copy(alpha = 0.35f)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1191,8 +1260,17 @@ private fun PlayerMainColumn(
             IconButton(onClick = onPrevious, modifier = Modifier.size(dimens.transportBtnSize)) {
                 Icon(Icons.Default.SkipPrevious, contentDescription = "Bài trước", tint = CarTextPrimary, modifier = Modifier.size(dimens.transportIconSize))
             }
-            IconButton(onClick = { onSeekRelative(-10_000L) }, modifier = Modifier.size(dimens.transportBtnSize)) {
-                Icon(Icons.Default.Replay10, contentDescription = "Lùi 10s", tint = CarTextPrimary, modifier = Modifier.size(dimens.transportIconSize - 2.dp))
+            IconButton(
+                onClick = { onSeekRelative(-10_000L) },
+                enabled = canSeek,
+                modifier = Modifier.size(dimens.transportBtnSize)
+            ) {
+                Icon(
+                    Icons.Default.Replay10,
+                    contentDescription = "Lùi 10s",
+                    tint = if (canSeek) CarTextPrimary else disabledTint,
+                    modifier = Modifier.size(dimens.transportIconSize - 2.dp)
+                )
             }
             FilledIconButton(
                 onClick = onTogglePlayPause,
@@ -1209,11 +1287,29 @@ private fun PlayerMainColumn(
                     modifier = Modifier.size(dimens.playIconSize)
                 )
             }
-            IconButton(onClick = { onSeekRelative(10_000L) }, modifier = Modifier.size(dimens.transportBtnSize)) {
-                Icon(Icons.Default.Forward10, contentDescription = "Tua 10s", tint = CarTextPrimary, modifier = Modifier.size(dimens.transportIconSize - 2.dp))
+            IconButton(
+                onClick = { onSeekRelative(10_000L) },
+                enabled = canSeek,
+                modifier = Modifier.size(dimens.transportBtnSize)
+            ) {
+                Icon(
+                    Icons.Default.Forward10,
+                    contentDescription = "Tua 10s",
+                    tint = if (canSeek) CarTextPrimary else disabledTint,
+                    modifier = Modifier.size(dimens.transportIconSize - 2.dp)
+                )
             }
-            IconButton(onClick = onNext, modifier = Modifier.size(dimens.transportBtnSize)) {
-                Icon(Icons.Default.SkipNext, contentDescription = "Bài tiếp theo", tint = CarTextPrimary, modifier = Modifier.size(dimens.transportIconSize))
+            IconButton(
+                onClick = onNext,
+                enabled = hasNext,
+                modifier = Modifier.size(dimens.transportBtnSize)
+            ) {
+                Icon(
+                    Icons.Default.SkipNext,
+                    contentDescription = "Bài tiếp theo",
+                    tint = if (hasNext) CarTextPrimary else disabledTint,
+                    modifier = Modifier.size(dimens.transportIconSize)
+                )
             }
         }
 
@@ -1253,14 +1349,22 @@ private fun PlayerMainColumn(
                         onDismissRequest = { showQualityMenu = false }
                     ) {
                         val options = playerState.streamDetails?.qualities.orEmpty()
-                        options.forEach { option ->
+                        if (options.isEmpty()) {
                             DropdownMenuItem(
-                                text = { Text(option.label) },
-                                onClick = {
-                                    showQualityMenu = false
-                                    onSelectQuality(option)
-                                }
+                                text = { Text("Đang dùng chất lượng tự động", color = CarTextSecondary) },
+                                enabled = false,
+                                onClick = { showQualityMenu = false }
                             )
+                        } else {
+                            options.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option.label) },
+                                    onClick = {
+                                        showQualityMenu = false
+                                        onSelectQuality(option)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -1318,6 +1422,7 @@ private fun ActionPill(
 ) {
     Surface(
         onClick = onClick,
+        modifier = Modifier.heightIn(min = 44.dp),
         shape = RoundedCornerShape(12.dp),
         color = if (highlighted) CarAccentGreen.copy(alpha = 0.22f) else CarSurfaceVariant
     ) {
@@ -1359,7 +1464,9 @@ private fun AudioOnlyViewport(video: VideoItem, isPlaying: Boolean) {
             contentDescription = video.title,
             contentScale = ContentScale.Crop,
             modifier = Modifier
-                .size(140.dp)
+                .weight(1f, fill = false)
+                .sizeIn(maxWidth = 140.dp, maxHeight = 140.dp)
+                .aspectRatio(1f)
                 .clip(RoundedCornerShape(16.dp))
         )
         Spacer(modifier = Modifier.height(14.dp))
@@ -1598,7 +1705,8 @@ private fun FullscreenPlayerView(
     onSeekTo: (Long) -> Unit,
     onSeekRelative: (Long) -> Unit,
     onNext: () -> Unit,
-    onPrevious: () -> Unit
+    onPrevious: () -> Unit,
+    onRetryStream: () -> Unit
 ) {
     val current = playerState.currentVideo ?: return
     var showControls by remember { mutableStateOf(true) }
@@ -1650,6 +1758,34 @@ private fun FullscreenPlayerView(
             CircularProgressIndicator(color = CarAccentRed, modifier = Modifier.size(54.dp))
         }
 
+        if (!playerState.errorMessage.isNullOrBlank()) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.88f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.padding(24.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = playerState.errorMessage,
+                        color = Color(0xFFFF8080),
+                        fontSize = 16.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Button(
+                        onClick = onRetryStream,
+                        colors = ButtonDefaults.buttonColors(containerColor = CarAccentRed),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Thử lại", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
         AnimatedVisibility(
             visible = showControls,
             enter = fadeIn(),
@@ -1660,6 +1796,7 @@ private fun FullscreenPlayerView(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.45f))
+                    .safeDrawingPadding()
                     .padding(20.dp)
             ) {
                 // Top bar: Title + Exit Fullscreen
@@ -1698,6 +1835,9 @@ private fun FullscreenPlayerView(
                 }
 
                 // Center large transport controls
+                val canSeek = !current.isLive
+                val hasNext = playerState.upNextQueue.isNotEmpty()
+                val disabledWhite = Color.White.copy(alpha = 0.35f)
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalArrangement = Arrangement.spacedBy(24.dp),
@@ -1706,8 +1846,12 @@ private fun FullscreenPlayerView(
                     IconButton(onClick = onPrevious, modifier = Modifier.size(56.dp)) {
                         Icon(Icons.Default.SkipPrevious, contentDescription = "Bài trước", tint = Color.White, modifier = Modifier.size(38.dp))
                     }
-                    IconButton(onClick = { onSeekRelative(-10_000L) }, modifier = Modifier.size(56.dp)) {
-                        Icon(Icons.Default.Replay10, contentDescription = "Lùi 10s", tint = Color.White, modifier = Modifier.size(34.dp))
+                    IconButton(
+                        onClick = { onSeekRelative(-10_000L) },
+                        enabled = canSeek,
+                        modifier = Modifier.size(56.dp)
+                    ) {
+                        Icon(Icons.Default.Replay10, contentDescription = "Lùi 10s", tint = if (canSeek) Color.White else disabledWhite, modifier = Modifier.size(34.dp))
                     }
                     FilledIconButton(
                         onClick = onTogglePlayPause,
@@ -1724,11 +1868,19 @@ private fun FullscreenPlayerView(
                             modifier = Modifier.size(42.dp)
                         )
                     }
-                    IconButton(onClick = { onSeekRelative(10_000L) }, modifier = Modifier.size(56.dp)) {
-                        Icon(Icons.Default.Forward10, contentDescription = "Tua 10s", tint = Color.White, modifier = Modifier.size(34.dp))
+                    IconButton(
+                        onClick = { onSeekRelative(10_000L) },
+                        enabled = canSeek,
+                        modifier = Modifier.size(56.dp)
+                    ) {
+                        Icon(Icons.Default.Forward10, contentDescription = "Tua 10s", tint = if (canSeek) Color.White else disabledWhite, modifier = Modifier.size(34.dp))
                     }
-                    IconButton(onClick = onNext, modifier = Modifier.size(56.dp)) {
-                        Icon(Icons.Default.SkipNext, contentDescription = "Bài tiếp theo", tint = Color.White, modifier = Modifier.size(38.dp))
+                    IconButton(
+                        onClick = onNext,
+                        enabled = hasNext,
+                        modifier = Modifier.size(56.dp)
+                    ) {
+                        Icon(Icons.Default.SkipNext, contentDescription = "Bài tiếp theo", tint = if (hasNext) Color.White else disabledWhite, modifier = Modifier.size(38.dp))
                     }
                 }
 
@@ -1764,7 +1916,8 @@ private fun VoiceOverlay(
             shape = RoundedCornerShape(22.dp),
             colors = CardDefaults.cardColors(containerColor = CarSurface),
             modifier = Modifier
-                .width(460.dp)
+                .widthIn(max = 460.dp)
+                .fillMaxWidth(0.92f)
                 .padding(20.dp)
                 .clickable(enabled = false) {}
         ) {
