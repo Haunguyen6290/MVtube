@@ -4,8 +4,11 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mvtube.car.MVtubeApp
+import com.mvtube.car.data.local.FavoriteChannelEntity
 import com.mvtube.car.data.local.FavoriteEntity
 import com.mvtube.car.data.model.CarCategory
+import com.mvtube.car.data.model.ChannelDetails
+import com.mvtube.car.data.model.ChannelSummary
 import com.mvtube.car.data.model.VideoItem
 import com.mvtube.car.updater.AppUpdater
 import com.mvtube.car.updater.UpdateInfo
@@ -14,6 +17,7 @@ import com.mvtube.car.voice.VoiceCommand
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -24,7 +28,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 enum class CarTab {
-    HOME, SEARCH, FAVORITES, HISTORY, PLAYER
+    HOME, SEARCH, FAVORITES, HISTORY, PLAYER, CHANNEL
+}
+
+enum class FavoritesSubTab {
+    VIDEOS, CHANNELS
 }
 
 data class UpdateUiState(
@@ -40,14 +48,19 @@ data class UpdateUiState(
 
 data class MainUiState(
     val activeTab: CarTab = CarTab.HOME,
-    val selectedCategory: CarCategory = CarCategory.TRENDING,
+    val favoritesSubTab: FavoritesSubTab = FavoritesSubTab.VIDEOS,
+    val selectedCategory: CarCategory = CarCategory.FOR_YOU,
     val homeVideos: List<VideoItem> = emptyList(),
     val isLoadingHome: Boolean = false,
     val homeError: String? = null,
     val searchQuery: String = "",
     val searchResults: List<VideoItem> = emptyList(),
     val isSearching: Boolean = false,
-    val searchError: String? = null
+    val searchError: String? = null,
+    val currentChannel: ChannelDetails? = null,
+    val isLoadingChannel: Boolean = false,
+    val isLoadingMoreChannel: Boolean = false,
+    val channelError: String? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -75,13 +88,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .map { list -> list.map { it.id }.toSet() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
+    val favoriteChannels: StateFlow<List<ChannelSummary>> = dao.observeFavoriteChannels()
+        .map { list -> list.map { it.toChannelSummary() } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val favoriteChannelUrls: StateFlow<Set<String>> = favoriteChannels
+        .map { list -> list.map { it.url }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
     private var lastUpdateCheckMillis: Long = 0L
     private var homeLoadJob: Job? = null
     private var searchJob: Job? = null
+    private var channelJob: Job? = null
+    private var channelLoadMoreJob: Job? = null
+    private var previousTabBeforeChannel: CarTab = CarTab.HOME
 
     init {
         playerController.ensureServiceConnected()
-        loadCategory(CarCategory.TRENDING)
+        loadCategory(CarCategory.FOR_YOU)
         checkAppUpdate(manual = false)
     }
 
@@ -173,6 +197,108 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(activeTab = tab) }
     }
 
+    fun selectFavoritesSubTab(subTab: FavoritesSubTab) {
+        _uiState.update { it.copy(favoritesSubTab = subTab) }
+    }
+
+    fun openChannel(channelUrl: String, fallbackName: String = "Kênh YouTube") {
+        if (channelUrl.isBlank()) return
+        val currentTab = _uiState.value.activeTab
+        if (currentTab != CarTab.CHANNEL) {
+            previousTabBeforeChannel = currentTab
+        }
+
+        channelJob?.cancel()
+        channelLoadMoreJob?.cancel()
+        val placeholder = ChannelDetails(
+            summary = ChannelSummary(url = channelUrl, name = fallbackName),
+            videos = emptyList()
+        )
+        _uiState.update {
+            it.copy(
+                activeTab = CarTab.CHANNEL,
+                currentChannel = if (it.currentChannel?.summary?.url == channelUrl) it.currentChannel else placeholder,
+                isLoadingChannel = true,
+                isLoadingMoreChannel = false,
+                channelError = null
+            )
+        }
+
+        channelJob = viewModelScope.launch {
+            repository.getChannelDetails(channelUrl)
+                .onSuccess { details ->
+                    _uiState.update {
+                        it.copy(
+                            currentChannel = details,
+                            isLoadingChannel = false,
+                            channelError = if (details.videos.isEmpty()) "Kênh này chưa có video nào" else null
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingChannel = false,
+                            channelError = "Không tải được kênh: ${err.localizedMessage ?: "Kiểm tra mạng"}"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun loadMoreChannelVideos() {
+        val current = _uiState.value.currentChannel ?: return
+        val tabHandler = current.videosTabHandler ?: return
+        val nextPage = current.nextPage ?: return
+        if (_uiState.value.isLoadingMoreChannel) return
+
+        _uiState.update { it.copy(isLoadingMoreChannel = true) }
+        channelLoadMoreJob?.cancel()
+        channelLoadMoreJob = viewModelScope.launch {
+            repository.loadMoreChannelVideos(current.summary, tabHandler, nextPage)
+                .onSuccess { (moreVideos, newNextPage) ->
+                    val existingIds = current.videos.map { it.id }.toHashSet()
+                    val uniqueNew = moreVideos.filter { it.id !in existingIds }
+                    _uiState.update { state ->
+                        val updated = state.currentChannel?.copy(
+                            videos = state.currentChannel.videos + uniqueNew,
+                            nextPage = newNextPage
+                        )
+                        state.copy(
+                            currentChannel = updated,
+                            isLoadingMoreChannel = false
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(isLoadingMoreChannel = false) }
+                }
+        }
+    }
+
+    fun closeChannel() {
+        _uiState.update { it.copy(activeTab = previousTabBeforeChannel) }
+    }
+
+    fun toggleFavoriteChannel(summary: ChannelSummary) {
+        if (summary.url.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (dao.isFavoriteChannel(summary.url)) {
+                dao.removeFavoriteChannel(summary.url)
+            } else {
+                dao.addFavoriteChannel(
+                    FavoriteChannelEntity(
+                        channelUrl = summary.url,
+                        name = summary.name,
+                        avatarUrl = summary.avatarUrl,
+                        subscriberCount = summary.subscriberCount,
+                        savedAtMillis = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+    }
+
     fun selectCategory(category: CarCategory) {
         if (_uiState.value.selectedCategory == category && _uiState.value.homeVideos.isNotEmpty()) {
             return
@@ -194,7 +320,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         homeLoadJob = viewModelScope.launch {
-            repository.getCategoryVideos(category)
+            val seeds = if (category == CarCategory.FOR_YOU) {
+                buildPersonalizationSeeds()
+            } else {
+                emptyList()
+            }
+            repository.getCategoryVideos(category, personalizationSeeds = seeds)
                 .onSuccess { videos ->
                     _uiState.update {
                         it.copy(
@@ -213,6 +344,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
         }
+    }
+
+    private suspend fun buildPersonalizationSeeds(): List<String> = withContext(Dispatchers.IO) {
+        val seeds = linkedSetOf<String>()
+        runCatching {
+            dao.getFavoriteChannelsList(limit = 5).forEach { ch ->
+                if (ch.name.isNotBlank() && !ch.name.equals("YouTube", ignoreCase = true)) {
+                    seeds.add(ch.name)
+                }
+            }
+            dao.getRecentHistory(limit = 8).forEach { h ->
+                val uploader = h.uploaderName.trim()
+                if (uploader.isNotBlank() && !uploader.equals("YouTube", ignoreCase = true)) {
+                    seeds.add(uploader)
+                } else if (h.title.isNotBlank()) {
+                    seeds.add(h.title.split(" ").take(4).joinToString(" "))
+                }
+            }
+        }
+        seeds.take(2)
     }
 
     fun updateSearchQuery(query: String) {

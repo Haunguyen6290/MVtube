@@ -6,6 +6,7 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -34,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -42,6 +44,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Favorite
@@ -122,6 +127,8 @@ import coil.compose.AsyncImage
 import com.mvtube.car.BuildConfig
 import com.mvtube.car.R
 import com.mvtube.car.data.model.CarCategory
+import com.mvtube.car.data.model.ChannelDetails
+import com.mvtube.car.data.model.ChannelSummary
 import com.mvtube.car.data.model.QualityOption
 import com.mvtube.car.data.model.VideoItem
 import com.mvtube.car.player.PlayerUiState
@@ -157,6 +164,8 @@ fun CarAppScreen(
     val surfaceAttachTick by viewModel.playerController.surfaceAttachTick.collectAsStateWithLifecycle()
     val favorites by viewModel.favoriteVideos.collectAsStateWithLifecycle()
     val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
+    val favoriteChannels by viewModel.favoriteChannels.collectAsStateWithLifecycle()
+    val favoriteChannelUrls by viewModel.favoriteChannelUrls.collectAsStateWithLifecycle()
     val history by viewModel.historyVideos.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val isBoxSuspended by BoxTelemetryReporter.isSuspended.collectAsStateWithLifecycle()
@@ -251,7 +260,10 @@ fun CarAppScreen(
     BackHandler(enabled = !hasVoiceOverlay && showFullscreen) {
         onSetFullscreen(false)
     }
-    BackHandler(enabled = !hasVoiceOverlay && !showFullscreen && uiState.activeTab != CarTab.HOME) {
+    BackHandler(enabled = !hasVoiceOverlay && !showFullscreen && uiState.activeTab == CarTab.CHANNEL) {
+        viewModel.closeChannel()
+    }
+    BackHandler(enabled = !hasVoiceOverlay && !showFullscreen && uiState.activeTab != CarTab.HOME && uiState.activeTab != CarTab.CHANNEL) {
         viewModel.selectTab(CarTab.HOME)
     }
 
@@ -278,6 +290,7 @@ fun CarAppScreen(
             .background(CarBg)
             .safeDrawingPadding()
     ) {
+        val rootMaxWidth = maxWidth
         val carDimens = remember(maxWidth, maxHeight) {
             computeCarDimens(maxWidth, maxHeight)
         }
@@ -337,12 +350,14 @@ fun CarAppScreen(
                             onVideoClick = viewModel::playVideo
                         )
 
-                        CarTab.FAVORITES -> CollectionContent(
-                            title = "Yêu thích",
-                            emptyText = "Chưa có yêu thích",
-                            videos = favorites,
+                        CarTab.FAVORITES -> FavoritesContent(
+                            selectedSubTab = uiState.favoritesSubTab,
+                            favoriteVideos = favorites,
+                            favoriteChannels = favoriteChannels,
+                            onSelectSubTab = viewModel::selectFavoritesSubTab,
                             onVideoClick = viewModel::playVideo,
-                            onClearAll = null
+                            onChannelClick = { ch -> viewModel.openChannel(ch.url, ch.name) },
+                            onRemoveFavoriteChannel = viewModel::toggleFavoriteChannel
                         )
 
                         CarTab.HISTORY -> CollectionContent(
@@ -351,6 +366,25 @@ fun CarAppScreen(
                             videos = history,
                             onVideoClick = viewModel::playVideo,
                             onClearAll = if (history.isNotEmpty()) viewModel::clearHistory else null
+                        )
+
+                        CarTab.CHANNEL -> ChannelContent(
+                            channel = uiState.currentChannel,
+                            isLoading = uiState.isLoadingChannel,
+                            isLoadingMore = uiState.isLoadingMoreChannel,
+                            errorMessage = uiState.channelError,
+                            isFavoriteChannel = uiState.currentChannel?.summary?.url in favoriteChannelUrls,
+                            onBack = viewModel::closeChannel,
+                            onToggleFavoriteChannel = {
+                                uiState.currentChannel?.summary?.let(viewModel::toggleFavoriteChannel)
+                            },
+                            onVideoClick = viewModel::playVideo,
+                            onLoadMore = viewModel::loadMoreChannelVideos,
+                            onRetry = {
+                                uiState.currentChannel?.summary?.let {
+                                    viewModel.openChannel(it.url, it.name)
+                                }
+                            }
                         )
 
                         CarTab.PLAYER -> PlayerContent(
@@ -369,16 +403,43 @@ fun CarAppScreen(
                             onToggleFavorite = {
                                 playerState.currentVideo?.let(viewModel::toggleFavorite)
                             },
+                            onOpenChannel = { url, name -> viewModel.openChannel(url, name) },
                             onEnterFullscreen = { onSetFullscreen(true) },
                             onEnterPip = onEnterPip,
                             onSelectUpNext = viewModel::playVideo,
                             onRetryStream = onRetryCurrentStream
                         )
                     }
+
+                    // YouTube-style live mini-video pinned to bottom-right corner on normal/wide car screens
+                    if (uiState.activeTab != CarTab.PLAYER &&
+                        playerState.currentVideo != null &&
+                        rootMaxWidth >= 620.dp
+                    ) {
+                        CornerMiniVideoPlayer(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(16.dp),
+                            playerState = playerState,
+                            exoPlayer = exoPlayer,
+                            surfaceAttachTick = surfaceAttachTick,
+                            onExpand = {
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                viewModel.selectTab(CarTab.PLAYER)
+                            },
+                            onTogglePlayPause = viewModel.playerController::togglePlayPause,
+                            onNext = viewModel.playerController::playNext,
+                            onClose = viewModel.playerController::stopAndClear
+                        )
+                    }
                 }
 
-                // Persistent Mini-Player bar when browsing other tabs while music is playing
-                if (uiState.activeTab != CarTab.PLAYER && playerState.currentVideo != null) {
+                // Fallback slim Mini-Player bar only on narrow split-screen (< 620dp)
+                if (uiState.activeTab != CarTab.PLAYER &&
+                    playerState.currentVideo != null &&
+                    rootMaxWidth < 620.dp
+                ) {
                     MiniPlayerBar(
                         playerState = playerState,
                         onOpenPlayer = {
@@ -632,7 +693,7 @@ private fun RailNavItem(
     icon: ImageVector,
     label: String,
     selected: Boolean,
-    accent: Color = CarAccentRed,
+    accent: Color = CarAccentGreen,
     onClick: () -> Unit
 ) {
     val dimens = LocalCarDimens.current
@@ -1023,6 +1084,7 @@ private fun PlayerContent(
     onToggleAudioOnly: () -> Unit,
     onSelectQuality: (QualityOption) -> Unit,
     onToggleFavorite: () -> Unit,
+    onOpenChannel: (String, String) -> Unit,
     onEnterFullscreen: () -> Unit,
     onEnterPip: () -> Unit,
     onSelectUpNext: (VideoItem) -> Unit,
@@ -1064,6 +1126,7 @@ private fun PlayerContent(
                     onToggleAudioOnly = onToggleAudioOnly,
                     onSelectQuality = onSelectQuality,
                     onToggleFavorite = onToggleFavorite,
+                    onOpenChannel = onOpenChannel,
                     onEnterFullscreen = onEnterFullscreen,
                     onEnterPip = onEnterPip,
                     onRetryStream = onRetryStream
@@ -1094,6 +1157,7 @@ private fun PlayerContent(
                 onToggleAudioOnly = onToggleAudioOnly,
                 onSelectQuality = onSelectQuality,
                 onToggleFavorite = onToggleFavorite,
+                onOpenChannel = onOpenChannel,
                 onEnterFullscreen = onEnterFullscreen,
                 onEnterPip = onEnterPip,
                 onRetryStream = onRetryStream
@@ -1119,6 +1183,7 @@ private fun PlayerMainColumn(
     onToggleAudioOnly: () -> Unit,
     onSelectQuality: (QualityOption) -> Unit,
     onToggleFavorite: () -> Unit,
+    onOpenChannel: (String, String) -> Unit,
     onEnterFullscreen: () -> Unit,
     onEnterPip: () -> Unit,
     onRetryStream: () -> Unit
@@ -1221,7 +1286,7 @@ private fun PlayerMainColumn(
         Spacer(modifier = Modifier.height(6.dp))
 
         val dimens = LocalCarDimens.current
-        // Video Title & Channel
+        // Video Title & Clickable Channel Pill
         Text(
             text = current.title,
             color = CarTextPrimary,
@@ -1230,13 +1295,49 @@ private fun PlayerMainColumn(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
-        Text(
-            text = current.uploaderName,
-            color = CarTextSecondary,
-            fontSize = dimens.cardSubtitleSize,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        val hasChannelUrl = current.uploaderUrl.isNotBlank()
+        Surface(
+            onClick = {
+                if (hasChannelUrl) {
+                    onOpenChannel(current.uploaderUrl, current.uploaderName)
+                }
+            },
+            enabled = hasChannelUrl,
+            shape = RoundedCornerShape(10.dp),
+            color = if (hasChannelUrl) CarSurfaceVariant.copy(alpha = 0.7f) else Color.Transparent,
+            modifier = Modifier
+                .padding(top = 4.dp)
+                .heightIn(min = 38.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = if (hasChannelUrl) 10.dp else 0.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AccountCircle,
+                    contentDescription = null,
+                    tint = if (hasChannelUrl) CarAccentRed else CarTextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = current.uploaderName,
+                    color = if (hasChannelUrl) CarTextPrimary else CarTextSecondary,
+                    fontSize = dimens.cardSubtitleSize,
+                    fontWeight = if (hasChannelUrl) FontWeight.Medium else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (hasChannelUrl) {
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = "Xem kênh",
+                        tint = CarTextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
 
         // Isolated Seekbar (only recomposes itself every 500ms, only seeks on release!)
         PlayerSeekBar(
@@ -1976,6 +2077,536 @@ private fun VoiceOverlay(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FavoritesContent(
+    selectedSubTab: FavoritesSubTab,
+    favoriteVideos: List<VideoItem>,
+    favoriteChannels: List<ChannelSummary>,
+    onSelectSubTab: (FavoritesSubTab) -> Unit,
+    onVideoClick: (VideoItem) -> Unit,
+    onChannelClick: (ChannelSummary) -> Unit,
+    onRemoveFavoriteChannel: (ChannelSummary) -> Unit
+) {
+    val dimens = LocalCarDimens.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = dimens.contentPaddingH, vertical = dimens.contentPaddingV)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Yêu thích",
+                color = CarTextPrimary,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            FilterChip(
+                selected = selectedSubTab == FavoritesSubTab.VIDEOS,
+                onClick = { onSelectSubTab(FavoritesSubTab.VIDEOS) },
+                modifier = Modifier.heightIn(min = 48.dp),
+                label = {
+                    Text(
+                        text = "Video (${favoriteVideos.size})",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = CarAccentRed,
+                    selectedLabelColor = Color.White,
+                    containerColor = CarSurfaceVariant,
+                    labelColor = CarTextSecondary
+                ),
+                border = null
+            )
+            FilterChip(
+                selected = selectedSubTab == FavoritesSubTab.CHANNELS,
+                onClick = { onSelectSubTab(FavoritesSubTab.CHANNELS) },
+                modifier = Modifier.heightIn(min = 48.dp),
+                label = {
+                    Text(
+                        text = "Kênh (${favoriteChannels.size})",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = CarAccentRed,
+                    selectedLabelColor = Color.White,
+                    containerColor = CarSurfaceVariant,
+                    labelColor = CarTextSecondary
+                ),
+                border = null
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        when (selectedSubTab) {
+            FavoritesSubTab.VIDEOS -> {
+                if (favoriteVideos.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "Chưa có video yêu thích.\nBấm biểu tượng trái tim khi đang phát để lưu.",
+                            color = CarTextSecondary,
+                            fontSize = 16.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    VideoGrid(videos = favoriteVideos, onVideoClick = onVideoClick)
+                }
+            }
+
+            FavoritesSubTab.CHANNELS -> {
+                if (favoriteChannels.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "Chưa có kênh yêu thích.\nBấm vào tên kênh bên dưới video để mở và lưu kênh.",
+                            color = CarTextSecondary,
+                            fontSize = 16.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 260.dp),
+                        horizontalArrangement = Arrangement.spacedBy(dimens.gridSpacing),
+                        verticalArrangement = Arrangement.spacedBy(dimens.gridSpacing),
+                        contentPadding = PaddingValues(bottom = 16.dp)
+                    ) {
+                        items(favoriteChannels, key = { it.url }) { channel ->
+                            FavoriteChannelCard(
+                                channel = channel,
+                                onClick = { onChannelClick(channel) },
+                                onRemove = { onRemoveFavoriteChannel(channel) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FavoriteChannelCard(
+    channel: ChannelSummary,
+    onClick: () -> Unit,
+    onRemove: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = CarSurface)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(CarSurfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                if (channel.avatarUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = channel.avatarUrl,
+                        contentDescription = channel.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.AccountCircle,
+                        contentDescription = null,
+                        tint = CarTextSecondary,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = channel.name,
+                    color = CarTextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subText = formatSubscriberCount(channel.subscriberCount)
+                if (subText.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = subText,
+                        color = CarTextSecondary,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Favorite,
+                    contentDescription = "Bỏ yêu thích kênh",
+                    tint = CarAccentRed
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelContent(
+    channel: ChannelDetails?,
+    isLoading: Boolean,
+    isLoadingMore: Boolean,
+    errorMessage: String?,
+    isFavoriteChannel: Boolean,
+    onBack: () -> Unit,
+    onToggleFavoriteChannel: () -> Unit,
+    onVideoClick: (VideoItem) -> Unit,
+    onLoadMore: () -> Unit,
+    onRetry: () -> Unit
+) {
+    val dimens = LocalCarDimens.current
+    val summary = channel?.summary
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = dimens.contentPaddingH, vertical = dimens.contentPaddingV)
+    ) {
+        // Channel Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(CarSurface)
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Quay lại",
+                    tint = CarTextPrimary
+                )
+            }
+
+            Spacer(modifier = Modifier.width(6.dp))
+
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(CarSurfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!summary?.avatarUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = summary?.avatarUrl,
+                        contentDescription = summary?.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.AccountCircle,
+                        contentDescription = null,
+                        tint = CarTextSecondary,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = summary?.name?.ifBlank { "Đang tải kênh..." } ?: "Kênh YouTube",
+                    color = CarTextPrimary,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subText = formatSubscriberCount(summary?.subscriberCount ?: -1L)
+                if (subText.isNotBlank()) {
+                    Text(
+                        text = subText,
+                        color = CarTextSecondary,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (summary != null && summary.url.isNotBlank()) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    onClick = onToggleFavoriteChannel,
+                    shape = RoundedCornerShape(24.dp),
+                    color = if (isFavoriteChannel) CarAccentRed else CarSurfaceVariant,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isFavoriteChannel) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = if (isFavoriteChannel) "Đã thích kênh" else "Yêu thích kênh",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        when {
+            isLoading -> LoadingBox()
+            !errorMessage.isNullOrBlank() -> ErrorBox(message = errorMessage, onRetry = onRetry)
+            channel == null || channel.videos.isEmpty() -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "Kênh này chưa có video công khai.",
+                        color = CarTextSecondary,
+                        fontSize = 16.sp
+                    )
+                }
+            }
+            else -> {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = dimens.gridMinCardWidth),
+                    horizontalArrangement = Arrangement.spacedBy(dimens.gridSpacing),
+                    verticalArrangement = Arrangement.spacedBy(dimens.gridSpacing),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    items(channel.videos, key = { it.id + it.url }) { video ->
+                        VideoCard(video = video, onClick = { onVideoClick(video) })
+                    }
+
+                    if (channel.nextPage != null || isLoadingMore) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isLoadingMore) {
+                                    CircularProgressIndicator(
+                                        color = CarAccentRed,
+                                        modifier = Modifier.size(36.dp)
+                                    )
+                                } else {
+                                    Button(
+                                        onClick = onLoadMore,
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = CarSurfaceVariant),
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Text(
+                                            text = "Tải thêm video",
+                                            color = CarTextPrimary,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun CornerMiniVideoPlayer(
+    modifier: Modifier = Modifier,
+    playerState: PlayerUiState,
+    exoPlayer: ExoPlayer?,
+    surfaceAttachTick: Int,
+    onExpand: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit
+) {
+    val current = playerState.currentVideo ?: return
+    Surface(
+        modifier = modifier.width(276.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFF141821),
+        border = BorderStroke(1.5.dp, Color(0xFF3A455A)),
+        shadowElevation = 12.dp
+    ) {
+        Column {
+            // Live video preview (16:9), tap to expand back to Player
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .background(Color.Black)
+                    .clickable(onClick = onExpand),
+                contentAlignment = Alignment.Center
+            ) {
+                if (playerState.audioOnlyMode || exoPlayer == null) {
+                    AsyncImage(
+                        model = current.thumbnailUrl,
+                        contentDescription = current.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            (LayoutInflater.from(ctx).inflate(R.layout.view_car_player, null) as PlayerView).apply {
+                                tag = surfaceAttachTick
+                                player = exoPlayer
+                            }
+                        },
+                        update = { view ->
+                            if (view.player !== exoPlayer || view.tag != surfaceAttachTick) {
+                                view.player = null
+                                view.player = exoPlayer
+                                view.tag = surfaceAttachTick
+                            }
+                        },
+                        onRelease = { view ->
+                            view.player = null
+                        }
+                    )
+                }
+
+                if (playerState.isLoadingStream || playerState.isBuffering) {
+                    CircularProgressIndicator(
+                        color = CarAccentRed,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+            }
+
+            // Compact title + Car touch controls strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(CarSurface)
+                    .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(onClick = onExpand)
+                ) {
+                    Text(
+                        text = current.title,
+                        color = CarTextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = current.uploaderName,
+                        color = CarTextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                IconButton(
+                    onClick = onTogglePlayPause,
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Icon(
+                        imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (playerState.isPlaying) "Tạm dừng" else "Phát",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = onNext,
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SkipNext,
+                        contentDescription = "Bài tiếp",
+                        tint = CarTextPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Đóng video thu nhỏ",
+                        tint = CarTextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatSubscriberCount(count: Long): String {
+    if (count < 0L) return ""
+    return when {
+        count >= 1_000_000L -> String.format("%.1f Tr người đăng ký", count / 1_000_000.0).replace(".0 ", " ")
+        count >= 1_000L -> String.format("%.1f N người đăng ký", count / 1_000.0).replace(".0 ", " ")
+        else -> "$count người đăng ký"
     }
 }
 

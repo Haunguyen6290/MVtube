@@ -42,7 +42,14 @@ class CoreLogicTest {
 
     @Test
     fun `bestQualityFor defaults cleanly to 360p when available`() {
-        val video = VideoItem("id", "url", "title", "channel", "", 100L)
+        val video = VideoItem(
+            id = "id",
+            url = "url",
+            title = "title",
+            uploaderName = "channel",
+            thumbnailUrl = "",
+            durationSeconds = 100L
+        )
         val details = StreamDetails(
             video = video,
             audioOnlyUrl = "audio",
@@ -68,5 +75,19 @@ class CoreLogicTest {
 
         assertEquals(15432100L, YouTubeChunkedDataSource.parseTotalLengthFromContentRange("bytes 0-2097151/15432100"))
         assertEquals(null, YouTubeChunkedDataSource.parseTotalLengthFromContentRange("bytes 0-2097151/*"))
+    }
+
+    @Test
+    fun `isCleanHomeVideo filters out lottery spam and unwanted livestreams`() {
+        val lotteryVideo = VideoItem("1", "u1", "Trực tiếp XSMB hôm nay - Xổ số miền Bắc", "KQXS Live", "", "", 0L, isLive = false)
+        val liveSpam = VideoItem("2", "u2", "Phát trực tiếp trò chuyện đêm", "Channel", "", "", 0L, isLive = true)
+        val liveNews = VideoItem("3", "u3", "Thời sự VTV1 hôm nay", "VTV24", "", "", 0L, isLive = true)
+        val normalMusic = VideoItem("4", "u4", "Nhạc trẻ Việt Nam hay nhất", "Sơn Tùng", "", "", 240L, isLive = false)
+
+        assertFalse(YouTubeRepository.isCleanHomeVideo(lotteryVideo, allowLive = false))
+        assertFalse(YouTubeRepository.isCleanHomeVideo(lotteryVideo, allowLive = true))
+        assertFalse(YouTubeRepository.isCleanHomeVideo(liveSpam, allowLive = false))
+        assertTrue(YouTubeRepository.isCleanHomeVideo(liveNews, allowLive = true))
+        assertTrue(YouTubeRepository.isCleanHomeVideo(normalMusic, allowLive = false))
     }
 }

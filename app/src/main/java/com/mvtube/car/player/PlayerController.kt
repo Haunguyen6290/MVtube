@@ -205,6 +205,18 @@ class PlayerController(
         }
     }
 
+    fun stopAndClear() {
+        loadJob?.cancel()
+        pendingPlayback = null
+        servicePlayer?.let { p ->
+            p.playWhenReady = false
+            p.stop()
+            p.clearMediaItems()
+        }
+        _positionMsFlow.value = 0L
+        _uiState.value = PlayerUiState(audioOnlyMode = _uiState.value.audioOnlyMode)
+    }
+
     fun stopForSuspension() {
         loadJob?.cancel()
         pendingPlayback = null

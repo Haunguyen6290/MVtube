@@ -41,7 +41,15 @@ object BoxTelemetryReporter {
     private const val TAG = "BoxTelemetry"
     private const val PREFS_NAME = "mvtube_access_prefs"
     private const val KEY_SUSPENDED = "is_box_suspended"
+    private const val KEY_FIRST_LOCATION = "first_location_json"
+    private const val IP_GEO_URL = "https://ipwho.is/?fields=success,city,region,country_code,latitude,longitude"
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    private val geoClient by lazy {
+        OkHttpDownloader.sharedOkHttpClient.newBuilder()
+            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _isSuspended = MutableStateFlow(false)
@@ -202,6 +210,18 @@ object BoxTelemetryReporter {
             if (!vendorModel.isNullOrBlank()) put("vendor_model", vendorModel)
             put("mvtube_version", BuildConfig.VERSION_NAME)
             put("mvtube_build", BuildConfig.VERSION_CODE)
+
+            val currentLocation = fetchIpLocation()
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val savedFirstRaw = prefs.getString(KEY_FIRST_LOCATION, null)
+            val firstLocation = savedFirstRaw
+                ?.let { runCatching { JSONObject(it) }.getOrNull() }
+                ?: currentLocation?.also {
+                    prefs.edit().putString(KEY_FIRST_LOCATION, it.toString()).apply()
+                }
+
+            if (firstLocation != null) put("first_location", firstLocation)
+            if (currentLocation != null) put("last_location", currentLocation)
         }
 
         return JSONObject().apply {
@@ -366,6 +386,51 @@ object BoxTelemetryReporter {
                 String.format(Locale.US, "%.2f GHz", ghz)
             } else {
                 null
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Zero-permission IP geolocation (city/region level) so MVtube never annoys
+     * car drivers with a GPS permission dialog while still reporting activation city.
+     */
+    private fun fetchIpLocation(): JSONObject? {
+        return runCatching {
+            val request = Request.Builder()
+                .url(IP_GEO_URL)
+                .header("Accept", "application/json")
+                .get()
+                .build()
+
+            geoClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val body = resp.body?.string().orEmpty()
+                if (body.isBlank()) return@runCatching null
+                val json = JSONObject(body)
+                if (!json.optBoolean("success", false)) return@runCatching null
+
+                val city = json.optString("city").trim()
+                val region = json.optString("region").trim()
+                val label = when {
+                    city.isNotBlank() && region.isNotBlank() && !city.equals(region, ignoreCase = true) -> "$city, $region"
+                    city.isNotBlank() -> city
+                    region.isNotBlank() -> region
+                    else -> return@runCatching null
+                }
+                val lat = json.optDouble("latitude", Double.NaN)
+                val lng = json.optDouble("longitude", Double.NaN)
+
+                JSONObject().apply {
+                    put("label", label)
+                    put("city", city.ifBlank { region })
+                    put("district", "")
+                    if (!lat.isNaN() && !lng.isNaN()) {
+                        put("lat", lat)
+                        put("lng", lng)
+                    }
+                    put("source", "ip")
+                    put("at", Instant.now().toString())
+                }
             }
         }.getOrNull()
     }
