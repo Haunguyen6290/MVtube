@@ -22,6 +22,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.mvtube.car.data.extractor.OkHttpDownloader
+import com.mvtube.car.data.extractor.UserFacingStreamException
 import com.mvtube.car.data.extractor.YouTubeRepository
 import com.mvtube.car.data.local.HistoryEntity
 import com.mvtube.car.data.local.MVtubeDao
@@ -195,10 +196,15 @@ class PlayerController(
                     )
                 }
                 .onFailure { err ->
+                    val msg = if (err is UserFacingStreamException && !err.message.isNullOrBlank()) {
+                        err.message!!
+                    } else {
+                        "Không tải được video: ${err.localizedMessage ?: "Kiểm tra mạng"}"
+                    }
                     _uiState.update {
                         it.copy(
                             isLoadingStream = false,
-                            errorMessage = "Không tải được video: ${err.localizedMessage ?: "Kiểm tra mạng"}"
+                            errorMessage = msg
                         )
                     }
                 }
@@ -280,11 +286,34 @@ class PlayerController(
                     audioOnly = _uiState.value.audioOnlyMode,
                     seekPositionMs = 0L
                 )
+
+                // If stream came from Innertube fallback (e.g. Made-for-Kids) with empty Up Next,
+                // populate related videos asynchronously without blocking playback start!
+                if (details.relatedVideos.isEmpty()) {
+                    val currentId = details.video.id
+                    scope.launch {
+                        val related = repository.fetchRelatedForFallback(details.video)
+                        if (related.isNotEmpty()) {
+                            _uiState.update { state ->
+                                if (state.currentVideo?.id == currentId && state.upNextQueue.isEmpty()) {
+                                    state.copy(upNextQueue = related)
+                                } else {
+                                    state
+                                }
+                            }
+                        }
+                    }
+                }
             }.onFailure { err ->
+                val msg = if (err is UserFacingStreamException && !err.message.isNullOrBlank()) {
+                    err.message!!
+                } else {
+                    "Không tải được video: ${err.localizedMessage ?: "Kiểm tra kết nối mạng"}"
+                }
                 _uiState.update {
                     it.copy(
                         isLoadingStream = false,
-                        errorMessage = "Không tải được video: ${err.localizedMessage ?: "Kiểm tra kết nối mạng"}"
+                        errorMessage = msg
                     )
                 }
             }

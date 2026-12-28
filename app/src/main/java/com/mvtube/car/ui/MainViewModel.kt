@@ -277,7 +277,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeChannel() {
-        _uiState.update { it.copy(activeTab = previousTabBeforeChannel) }
+        val target = if (previousTabBeforeChannel == CarTab.PLAYER &&
+            playerController.uiState.value.currentVideo == null
+        ) {
+            CarTab.HOME
+        } else {
+            previousTabBeforeChannel
+        }
+        _uiState.update { it.copy(activeTab = target) }
     }
 
     fun toggleFavoriteChannel(summary: ChannelSummary) {

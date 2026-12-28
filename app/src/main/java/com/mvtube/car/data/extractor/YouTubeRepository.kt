@@ -7,6 +7,9 @@ import com.mvtube.car.data.model.QualityOption
 import com.mvtube.car.data.model.StreamDetails
 import com.mvtube.car.data.model.VideoItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
@@ -17,6 +20,8 @@ import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
+
+class UserFacingStreamException(message: String) : Exception(message)
 
 class YouTubeRepository {
 
@@ -38,47 +43,57 @@ class YouTubeRepository {
             }
         }
 
-    private fun loadCleanForYouFeed(personalizationSeeds: List<String>): List<VideoItem> {
-        val queries = buildList {
-            personalizationSeeds
-                .map { it.trim() }
-                .filter { it.length >= 2 }
-                .distinct()
-                .take(2)
-                .forEach { add(it) }
-            add("MV nhạc việt nam hay nhất hiện nay")
-            if (size < 2) {
-                add("nhạc lái xe hay nhất thư giãn")
-            }
-        }
-
-        val buckets = queries.mapNotNull { q ->
-            runCatching {
-                searchVideosInternal(q)
-                    .filter { isCleanHomeVideo(it, allowLive = false) }
-                    .take(12)
-            }.getOrNull()?.takeIf { it.isNotEmpty() }
-        }
-
-        if (buckets.isEmpty()) {
-            return searchVideosInternal("nhạc hay nhất việt nam")
-                .filter { isCleanHomeVideo(it, allowLive = false) }
-        }
-
-        // Interleave results across buckets so personalized + fresh music mix naturally
-        val merged = mutableListOf<VideoItem>()
-        val seenIds = hashSetOf<String>()
-        val maxLen = buckets.maxOf { it.size }
-        for (i in 0 until maxLen) {
-            for (bucket in buckets) {
-                val item = bucket.getOrNull(i) ?: continue
-                if (seenIds.add(item.id)) {
-                    merged.add(item)
+    private suspend fun loadCleanForYouFeed(personalizationSeeds: List<String>): List<VideoItem> =
+        coroutineScope {
+            val queries = buildList {
+                personalizationSeeds
+                    .map { it.trim() }
+                    .filter { it.length >= 2 }
+                    .distinct()
+                    .take(2)
+                    .forEach { add(it) }
+                add("MV nhạc việt nam hay nhất hiện nay")
+                if (size < 2) {
+                    add("nhạc lái xe hay nhất thư giãn")
                 }
             }
+
+            val results = queries.map { q ->
+                async(Dispatchers.IO) {
+                    runCatching {
+                        searchVideosInternal(q)
+                            .filter { isCleanHomeVideo(it, allowLive = false) }
+                            .take(12)
+                    }
+                }
+            }.awaitAll()
+
+            val buckets = results.mapNotNull { it.getOrNull()?.takeIf { list -> list.isNotEmpty() } }
+
+            if (buckets.isEmpty()) {
+                // If every query threw a network error, propagate the first error immediately
+                // instead of stalling on another sequential network call.
+                val firstError = results.firstNotNullOfOrNull { it.exceptionOrNull() }
+                if (firstError != null && results.all { it.isFailure }) {
+                    throw firstError
+                }
+                return@coroutineScope emptyList()
+            }
+
+            // Interleave results across buckets so personalized + fresh music mix naturally
+            val merged = mutableListOf<VideoItem>()
+            val seenIds = hashSetOf<String>()
+            val maxLen = buckets.maxOf { it.size }
+            for (i in 0 until maxLen) {
+                for (bucket in buckets) {
+                    val item = bucket.getOrNull(i) ?: continue
+                    if (seenIds.add(item.id)) {
+                        merged.add(item)
+                    }
+                }
+            }
+            merged.take(30)
         }
-        return merged.take(30)
-    }
 
     suspend fun searchVideos(query: String): Result<List<VideoItem>> =
         withContext(Dispatchers.IO) {
@@ -98,27 +113,40 @@ class YouTubeRepository {
 
                 // Fallback to YouTube ANDROID / IOS Innertube clients (fixes Made-for-Kids / BabyBus
                 // videos that YouTube blocks on NewPipeExtractor's default ANDROID_VR client).
+                // Return immediately so playback starts without waiting for related-videos search!
                 val fallback = InnertubeFallbackClient.fetchStreamDetails(videoUrl)
                 if (fallback != null) {
-                    val related = runCatching {
-                        val query = fallback.video.uploaderName.takeIf { it.isNotBlank() && it != "YouTube" }
-                            ?: fallback.video.title
-                        searchVideosInternal(query)
-                            .filter { it.id != fallback.video.id }
-                            .take(15)
-                    }.getOrDefault(emptyList())
-                    return@runCatching fallback.copy(relatedVideos = related)
+                    return@runCatching fallback
                 }
 
                 val err = primaryResult.exceptionOrNull()
                 val rawMsg = err?.message.orEmpty()
+                if (rawMsg.contains("blocked anonymous", ignoreCase = true) ||
+                    rawMsg.contains("not a bot", ignoreCase = true) ||
+                    rawMsg.contains("Sign in to confirm", ignoreCase = true) ||
+                    rawMsg.contains("LOGIN_REQUIRED", ignoreCase = true) ||
+                    rawMsg.contains("reCaptcha", ignoreCase = true)
+                ) {
+                    throw UserFacingStreamException("Mạng hiện tại đang bị YouTube tạm giới hạn.\nTắt/bật lại 4G hoặc đổi mạng rồi bấm Thử lại.")
+                }
                 if (rawMsg.contains("UNPLAYABLE", ignoreCase = true) ||
                     rawMsg.contains("not available", ignoreCase = true)
                 ) {
-                    throw IllegalStateException("YouTube đang tạm chặn phát video này. Hãy thử lại hoặc chọn video khác.")
+                    throw UserFacingStreamException("YouTube đang tạm chặn phát video này. Hãy thử lại hoặc chọn video khác.")
                 }
-                throw err ?: IllegalStateException("Không thể tải luồng phát video.")
+                throw err ?: UserFacingStreamException("Không thể tải luồng phát video.")
             }
+        }
+
+    suspend fun fetchRelatedForFallback(video: VideoItem): List<VideoItem> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val query = video.uploaderName.takeIf { it.isNotBlank() && it != "YouTube" }
+                    ?: video.title
+                searchVideosInternal(query)
+                    .filter { it.id != video.id }
+                    .take(15)
+            }.getOrDefault(emptyList())
         }
 
     private fun fetchStreamWithNewPipe(videoUrl: String): StreamDetails {
@@ -205,20 +233,6 @@ class YouTubeRepository {
                     qualities = qualityMap.values.sortedByDescending { it.height },
                     relatedVideos = related
                 )
-    }
-
-    private fun loadTrendingOrFallback(): List<VideoItem> {
-        return try {
-            val kioskList = youtubeService.kioskList
-            val extractor = kioskList.defaultKioskExtractor
-            extractor.fetchPage()
-            val items = extractor.initialPage.items
-                .filterIsInstance<StreamInfoItem>()
-                .mapNotNull { it.toVideoItemOrNull() }
-            if (items.isNotEmpty()) items else searchVideosInternal("nhạc hay nhất việt nam")
-        } catch (_: Exception) {
-            searchVideosInternal("nhạc hay nhất việt nam")
-        }
     }
 
     private fun searchVideosInternal(query: String): List<VideoItem> {

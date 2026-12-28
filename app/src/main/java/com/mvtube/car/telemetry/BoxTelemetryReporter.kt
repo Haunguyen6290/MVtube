@@ -43,13 +43,21 @@ object BoxTelemetryReporter {
     private const val KEY_SUSPENDED = "is_box_suspended"
     private const val KEY_FIRST_LOCATION = "first_location_json"
     private const val IP_GEO_URL = "https://ipwho.is/?fields=success,city,region,country_code,latitude,longitude"
+    private const val IP_GEO_TTL_MS = 60 * 60 * 1000L
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     private val geoClient by lazy {
         OkHttpDownloader.sharedOkHttpClient.newBuilder()
-            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
             .build()
     }
+
+    @Volatile
+    private var cachedIpLocation: JSONObject? = null
+
+    @Volatile
+    private var cachedIpLocationAtMs: Long = 0L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _isSuspended = MutableStateFlow(false)
@@ -395,7 +403,13 @@ object BoxTelemetryReporter {
      * car drivers with a GPS permission dialog while still reporting activation city.
      */
     private fun fetchIpLocation(): JSONObject? {
-        return runCatching {
+        val now = System.currentTimeMillis()
+        val cached = cachedIpLocation
+        if (cached != null && now - cachedIpLocationAtMs < IP_GEO_TTL_MS) {
+            return runCatching { JSONObject(cached.toString()) }.getOrNull()
+        }
+
+        val fetched = runCatching {
             val request = Request.Builder()
                 .url(IP_GEO_URL)
                 .header("Accept", "application/json")
@@ -433,5 +447,11 @@ object BoxTelemetryReporter {
                 }
             }
         }.getOrNull()
+
+        if (fetched != null) {
+            cachedIpLocation = fetched
+            cachedIpLocationAtMs = now
+        }
+        return fetched
     }
 }

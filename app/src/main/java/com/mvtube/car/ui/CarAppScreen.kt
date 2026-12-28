@@ -115,6 +115,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -329,6 +330,11 @@ fun CarAppScreen(
                     .weight(1f)
                     .fillMaxHeight()
             ) {
+                val showCornerMiniPlayer = uiState.activeTab != CarTab.PLAYER &&
+                    playerState.currentVideo != null &&
+                    rootMaxWidth >= 620.dp
+                val bottomOverlayPadding = if (showCornerMiniPlayer) 220.dp else 16.dp
+
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -337,6 +343,7 @@ fun CarAppScreen(
                     when (uiState.activeTab) {
                         CarTab.HOME -> HomeContent(
                             uiState = uiState,
+                            bottomPadding = bottomOverlayPadding,
                             onSelectCategory = viewModel::selectCategory,
                             onRefresh = viewModel::refreshHome,
                             onVideoClick = viewModel::playVideo
@@ -344,6 +351,7 @@ fun CarAppScreen(
 
                         CarTab.SEARCH -> SearchContent(
                             uiState = uiState,
+                            bottomPadding = bottomOverlayPadding,
                             onQueryChange = viewModel::updateSearchQuery,
                             onSearch = { viewModel.search(it, autoPlayFirst = false) },
                             onVoiceClick = onVoiceClick,
@@ -354,6 +362,7 @@ fun CarAppScreen(
                             selectedSubTab = uiState.favoritesSubTab,
                             favoriteVideos = favorites,
                             favoriteChannels = favoriteChannels,
+                            bottomPadding = bottomOverlayPadding,
                             onSelectSubTab = viewModel::selectFavoritesSubTab,
                             onVideoClick = viewModel::playVideo,
                             onChannelClick = { ch -> viewModel.openChannel(ch.url, ch.name) },
@@ -364,6 +373,7 @@ fun CarAppScreen(
                             title = "Lịch sử",
                             emptyText = "Chưa có lịch sử",
                             videos = history,
+                            bottomPadding = bottomOverlayPadding,
                             onVideoClick = viewModel::playVideo,
                             onClearAll = if (history.isNotEmpty()) viewModel::clearHistory else null
                         )
@@ -374,6 +384,7 @@ fun CarAppScreen(
                             isLoadingMore = uiState.isLoadingMoreChannel,
                             errorMessage = uiState.channelError,
                             isFavoriteChannel = uiState.currentChannel?.summary?.url in favoriteChannelUrls,
+                            bottomPadding = bottomOverlayPadding,
                             onBack = viewModel::closeChannel,
                             onToggleFavoriteChannel = {
                                 uiState.currentChannel?.summary?.let(viewModel::toggleFavoriteChannel)
@@ -412,10 +423,7 @@ fun CarAppScreen(
                     }
 
                     // YouTube-style live mini-video pinned to bottom-right corner on normal/wide car screens
-                    if (uiState.activeTab != CarTab.PLAYER &&
-                        playerState.currentVideo != null &&
-                        rootMaxWidth >= 620.dp
-                    ) {
+                    if (showCornerMiniPlayer) {
                         CornerMiniVideoPlayer(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
@@ -731,6 +739,7 @@ private fun RailNavItem(
 @Composable
 private fun HomeContent(
     uiState: MainUiState,
+    bottomPadding: Dp = 16.dp,
     onSelectCategory: (CarCategory) -> Unit,
     onRefresh: () -> Unit,
     onVideoClick: (VideoItem) -> Unit
@@ -775,7 +784,11 @@ private fun HomeContent(
         when {
             uiState.isLoadingHome -> LoadingBox()
             uiState.homeError != null -> ErrorBox(uiState.homeError, onRetry = onRefresh)
-            else -> VideoGrid(videos = uiState.homeVideos, onVideoClick = onVideoClick)
+            else -> VideoGrid(
+                videos = uiState.homeVideos,
+                bottomPadding = bottomPadding,
+                onVideoClick = onVideoClick
+            )
         }
     }
 }
@@ -783,6 +796,7 @@ private fun HomeContent(
 @Composable
 private fun SearchContent(
     uiState: MainUiState,
+    bottomPadding: Dp = 16.dp,
     onQueryChange: (String) -> Unit,
     onSearch: (String) -> Unit,
     onVoiceClick: () -> Unit,
@@ -901,6 +915,7 @@ private fun SearchContent(
             uiState.searchResults.isEmpty() -> Spacer(modifier = Modifier.fillMaxSize())
             else -> VideoGrid(
                 videos = uiState.searchResults,
+                bottomPadding = bottomPadding,
                 onVideoClick = { video ->
                     hideKeyboard()
                     onVideoClick(video)
@@ -915,6 +930,7 @@ private fun CollectionContent(
     title: String,
     emptyText: String,
     videos: List<VideoItem>,
+    bottomPadding: Dp = 16.dp,
     onVideoClick: (VideoItem) -> Unit,
     onClearAll: (() -> Unit)?
 ) {
@@ -978,7 +994,7 @@ private fun CollectionContent(
                 Text(text = emptyText, color = CarTextSecondary, fontSize = 16.sp)
             }
         } else {
-            VideoGrid(videos = videos, onVideoClick = onVideoClick)
+            VideoGrid(videos = videos, bottomPadding = bottomPadding, onVideoClick = onVideoClick)
         }
     }
 }
@@ -986,6 +1002,7 @@ private fun CollectionContent(
 @Composable
 private fun VideoGrid(
     videos: List<VideoItem>,
+    bottomPadding: Dp = 16.dp,
     onVideoClick: (VideoItem) -> Unit
 ) {
     val dimens = LocalCarDimens.current
@@ -993,7 +1010,7 @@ private fun VideoGrid(
         columns = GridCells.Adaptive(minSize = dimens.gridMinCardWidth),
         horizontalArrangement = Arrangement.spacedBy(dimens.gridSpacing),
         verticalArrangement = Arrangement.spacedBy(dimens.gridSpacing),
-        contentPadding = PaddingValues(bottom = 16.dp)
+        contentPadding = PaddingValues(bottom = bottomPadding)
     ) {
         items(videos, key = { it.id + it.url }) { video ->
             VideoCard(video = video, onClick = { onVideoClick(video) })
@@ -1258,25 +1275,29 @@ private fun PlayerMainColumn(
                 Surface(
                     color = Color.Black.copy(alpha = 0.88f),
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.padding(16.dp)
+                    modifier = Modifier.padding(10.dp)
                 ) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
                             text = playerState.errorMessage,
                             color = Color(0xFFFF8080),
-                            fontSize = 15.sp,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center
                         )
                         Button(
                             onClick = onRetryStream,
                             colors = ButtonDefaults.buttonColors(containerColor = CarAccentRed),
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp)
                         ) {
-                            Text("Thử lại", fontWeight = FontWeight.Bold)
+                            Text("Thử lại", fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1307,7 +1328,7 @@ private fun PlayerMainColumn(
             color = if (hasChannelUrl) CarSurfaceVariant.copy(alpha = 0.7f) else Color.Transparent,
             modifier = Modifier
                 .padding(top = 4.dp)
-                .heightIn(min = 38.dp)
+                .heightIn(min = 48.dp)
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = if (hasChannelUrl) 10.dp else 0.dp, vertical = 6.dp),
@@ -1718,11 +1739,12 @@ private fun MiniPlayerBar(
                     modifier = Modifier.size(30.dp)
                 )
             }
-            IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
+            val hasNext = playerState.upNextQueue.isNotEmpty()
+            IconButton(onClick = onNext, enabled = hasNext, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = Icons.Default.SkipNext,
                     contentDescription = "Bài tiếp theo",
-                    tint = Color.White,
+                    tint = if (hasNext) Color.White else CarTextSecondary.copy(alpha = 0.4f),
                     modifier = Modifier.size(30.dp)
                 )
             }
@@ -2085,6 +2107,7 @@ private fun FavoritesContent(
     selectedSubTab: FavoritesSubTab,
     favoriteVideos: List<VideoItem>,
     favoriteChannels: List<ChannelSummary>,
+    bottomPadding: Dp = 16.dp,
     onSelectSubTab: (FavoritesSubTab) -> Unit,
     onVideoClick: (VideoItem) -> Unit,
     onChannelClick: (ChannelSummary) -> Unit,
@@ -2164,7 +2187,7 @@ private fun FavoritesContent(
                         )
                     }
                 } else {
-                    VideoGrid(videos = favoriteVideos, onVideoClick = onVideoClick)
+                    VideoGrid(videos = favoriteVideos, bottomPadding = bottomPadding, onVideoClick = onVideoClick)
                 }
             }
 
@@ -2183,7 +2206,7 @@ private fun FavoritesContent(
                         columns = GridCells.Adaptive(minSize = 260.dp),
                         horizontalArrangement = Arrangement.spacedBy(dimens.gridSpacing),
                         verticalArrangement = Arrangement.spacedBy(dimens.gridSpacing),
-                        contentPadding = PaddingValues(bottom = 16.dp)
+                        contentPadding = PaddingValues(bottom = bottomPadding)
                     ) {
                         items(favoriteChannels, key = { it.url }) { channel ->
                             FavoriteChannelCard(
@@ -2287,6 +2310,7 @@ private fun ChannelContent(
     isLoadingMore: Boolean,
     errorMessage: String?,
     isFavoriteChannel: Boolean,
+    bottomPadding: Dp = 24.dp,
     onBack: () -> Unit,
     onToggleFavoriteChannel: () -> Unit,
     onVideoClick: (VideoItem) -> Unit,
@@ -2370,7 +2394,7 @@ private fun ChannelContent(
                 }
             }
 
-            if (summary != null && summary.url.isNotBlank()) {
+            if (!isLoading && summary != null && summary.url.isNotBlank()) {
                 Spacer(modifier = Modifier.width(8.dp))
                 Surface(
                     onClick = onToggleFavoriteChannel,
@@ -2420,7 +2444,7 @@ private fun ChannelContent(
                     columns = GridCells.Adaptive(minSize = dimens.gridMinCardWidth),
                     horizontalArrangement = Arrangement.spacedBy(dimens.gridSpacing),
                     verticalArrangement = Arrangement.spacedBy(dimens.gridSpacing),
-                    contentPadding = PaddingValues(bottom = 24.dp)
+                    contentPadding = PaddingValues(bottom = bottomPadding)
                 ) {
                     items(channel.videos, key = { it.id + it.url }) { video ->
                         VideoCard(video = video, onClick = { onVideoClick(video) })
@@ -2476,8 +2500,9 @@ private fun CornerMiniVideoPlayer(
     onClose: () -> Unit
 ) {
     val current = playerState.currentVideo ?: return
+    val hasNext = playerState.upNextQueue.isNotEmpty()
     Surface(
-        modifier = modifier.width(276.dp),
+        modifier = modifier.width(296.dp),
         shape = RoundedCornerShape(14.dp),
         color = Color(0xFF141821),
         border = BorderStroke(1.5.dp, Color(0xFF3A455A)),
@@ -2563,37 +2588,38 @@ private fun CornerMiniVideoPlayer(
 
                 IconButton(
                     onClick = onTogglePlayPause,
-                    modifier = Modifier.size(42.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                         contentDescription = if (playerState.isPlaying) "Tạm dừng" else "Phát",
                         tint = Color.White,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(24.dp)
                     )
                 }
 
                 IconButton(
                     onClick = onNext,
-                    modifier = Modifier.size(42.dp)
+                    enabled = hasNext,
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.SkipNext,
                         contentDescription = "Bài tiếp",
-                        tint = CarTextPrimary,
-                        modifier = Modifier.size(22.dp)
+                        tint = if (hasNext) CarTextPrimary else CarTextSecondary.copy(alpha = 0.4f),
+                        modifier = Modifier.size(24.dp)
                     )
                 }
 
                 IconButton(
                     onClick = onClose,
-                    modifier = Modifier.size(42.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Đóng video thu nhỏ",
                         tint = CarTextSecondary,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
@@ -2604,8 +2630,12 @@ private fun CornerMiniVideoPlayer(
 private fun formatSubscriberCount(count: Long): String {
     if (count < 0L) return ""
     return when {
-        count >= 1_000_000L -> String.format("%.1f Tr người đăng ký", count / 1_000_000.0).replace(".0 ", " ")
-        count >= 1_000L -> String.format("%.1f N người đăng ký", count / 1_000.0).replace(".0 ", " ")
+        count >= 1_000_000L -> String.format("%.1f Tr người đăng ký", count / 1_000_000.0)
+            .replace(".0 ", " ")
+            .replace(",0 ", " ")
+        count >= 1_000L -> String.format("%.1f N người đăng ký", count / 1_000.0)
+            .replace(".0 ", " ")
+            .replace(",0 ", " ")
         else -> "$count người đăng ký"
     }
 }

@@ -1,5 +1,6 @@
 package com.mvtube.car.data.extractor
 
+import android.util.Log
 import com.mvtube.car.data.model.QualityOption
 import com.mvtube.car.data.model.StreamDetails
 import com.mvtube.car.data.model.VideoItem
@@ -8,6 +9,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 
 /**
  * Lightweight YouTube Innertube fallback for videos that NewPipeExtractor's default
@@ -16,11 +18,29 @@ import org.json.JSONObject
  */
 internal object InnertubeFallbackClient {
 
+    private const val TAG = "InnertubeFallback"
     private const val PLAYER_ENDPOINT = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
+    private const val VISITOR_ENDPOINT = "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false"
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    private const val VISITOR_TTL_MS = 30 * 60 * 1000L
+
+    private val fallbackClient by lazy {
+        OkHttpDownloader.sharedOkHttpClient.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
+
+    @Volatile
+    private var cachedVisitorData: String? = null
+
+    @Volatile
+    private var cachedVisitorAtMs: Long = 0L
 
     private data class ClientProfile(
         val clientName: String,
+        val clientNameId: String,
         val clientVersion: String,
         val userAgent: String,
         val extraFields: Map<String, Any>
@@ -29,6 +49,7 @@ internal object InnertubeFallbackClient {
     private val PROFILES = listOf(
         ClientProfile(
             clientName = "ANDROID",
+            clientNameId = "3",
             clientVersion = "20.10.38",
             userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
             extraFields = mapOf(
@@ -39,6 +60,7 @@ internal object InnertubeFallbackClient {
         ),
         ClientProfile(
             clientName = "IOS",
+            clientNameId = "5",
             clientVersion = "20.10.4",
             userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
             extraFields = mapOf(
@@ -54,13 +76,58 @@ internal object InnertubeFallbackClient {
         val videoId = YouTubeRepository.extractVideoId(videoUrl)
         if (videoId.isBlank()) return null
 
+        val visitorData = getOrFetchVisitorData()
         for (profile in PROFILES) {
-            val parsed = runCatching { fetchWithProfile(videoId, videoUrl, profile) }.getOrNull()
+            val parsed = runCatching { fetchWithProfile(videoId, videoUrl, profile, visitorData) }
+                .onFailure { Log.w(TAG, "Profile ${profile.clientName} failed: ${it.message}") }
+                .getOrNull()
             if (parsed != null && hasPlayableMedia(parsed)) {
                 return parsed
             }
         }
+        // Invalidate visitorData on total failure so next retry gets a fresh session token
+        cachedVisitorData = null
         return null
+    }
+
+    private fun getOrFetchVisitorData(): String? {
+        val now = System.currentTimeMillis()
+        val existing = cachedVisitorData
+        if (!existing.isNullOrBlank() && now - cachedVisitorAtMs < VISITOR_TTL_MS) {
+            return existing
+        }
+        val fetched = runCatching {
+            val payload = JSONObject().put(
+                "context",
+                JSONObject().put(
+                    "client",
+                    JSONObject()
+                        .put("clientName", "WEB")
+                        .put("clientVersion", "2.20250310.01.00")
+                        .put("hl", "vi")
+                        .put("gl", "VN")
+                )
+            )
+            val request = Request.Builder()
+                .url(VISITOR_ENDPOINT)
+                .header("User-Agent", OkHttpDownloader.USER_AGENT)
+                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            fallbackClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val body = resp.body?.string().orEmpty()
+                if (body.isBlank()) return@runCatching null
+                JSONObject(body)
+                    .optJSONObject("responseContext")
+                    ?.optString("visitorData")
+                    ?.takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
+        if (!fetched.isNullOrBlank()) {
+            cachedVisitorData = fetched
+            cachedVisitorAtMs = now
+        }
+        return fetched
     }
 
     private fun hasPlayableMedia(details: StreamDetails): Boolean {
@@ -72,13 +139,17 @@ internal object InnertubeFallbackClient {
     private fun fetchWithProfile(
         videoId: String,
         originalUrl: String,
-        profile: ClientProfile
+        profile: ClientProfile,
+        visitorData: String?
     ): StreamDetails? {
         val clientJson = JSONObject().apply {
             put("clientName", profile.clientName)
             put("clientVersion", profile.clientVersion)
             put("hl", "vi")
             put("gl", "VN")
+            if (!visitorData.isNullOrBlank()) {
+                put("visitorData", visitorData)
+            }
             profile.extraFields.forEach { (k, v) -> put(k, v) }
         }
         val payload = JSONObject().apply {
@@ -88,15 +159,23 @@ internal object InnertubeFallbackClient {
             put("racyCheckOk", true)
         }
 
-        val request = Request.Builder()
+        val requestBuilder = Request.Builder()
             .url(PLAYER_ENDPOINT)
             .header("User-Agent", profile.userAgent)
             .header("Accept-Language", "vi-VN,vi;q=0.9")
+            .header("X-YouTube-Client-Name", profile.clientNameId)
+            .header("X-YouTube-Client-Version", profile.clientVersion)
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-            .build()
+        if (!visitorData.isNullOrBlank()) {
+            requestBuilder.header("X-Goog-Visitor-Id", visitorData)
+        }
+        val request = requestBuilder.build()
 
-        val bodyString = OkHttpDownloader.sharedOkHttpClient.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) return null
+        val bodyString = fallbackClient.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                Log.w(TAG, "Profile ${profile.clientName} HTTP ${resp.code}")
+                return null
+            }
             resp.body?.string().orEmpty()
         }
         if (bodyString.isBlank()) return null
